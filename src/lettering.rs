@@ -1,0 +1,246 @@
+//! Shape whole words with the desktop's text engine before reducing them to
+//! terminal cells. One half block is approximately square in a typical font.
+use std::ffi::{CString, c_char, c_int};
+
+use unicode_segmentation::UnicodeSegmentation;
+
+unsafe extern "C" {
+    fn lyri_raster(text: *const c_char, pixels: *mut u8, width: c_int, height: c_int) -> c_int;
+}
+
+struct Mask {
+    pixels: Vec<u8>,
+    stride: usize,
+    origin: usize,
+    width: usize,
+    height: usize,
+}
+
+impl Mask {
+    fn shape(word: &str) -> Option<Self> {
+        if word.is_empty() || word.len() > 1024 {
+            return None;
+        }
+        let stride = (word.chars().count() * 96 + 128).min(8192);
+        let rows = 160;
+        let mut pixels = vec![0; stride * rows];
+        let text = CString::new(word).ok()?;
+        // SAFETY: text is terminated and valid for this synchronous call.
+        // The native engines write only to the supplied stride × rows buffer.
+        // The stride is a multiple of four, as required by Cairo's A8 format.
+        if unsafe {
+            lyri_raster(
+                text.as_ptr(),
+                pixels.as_mut_ptr(),
+                stride as c_int,
+                rows as c_int,
+            )
+        } == 0
+        {
+            return None;
+        }
+        // All engines use a different baseline. Measure the actual ink,
+        // including any accents above and below the base characters.
+        let mut left = stride;
+        let mut right = 0;
+        let mut top = rows;
+        let mut bottom = 0;
+        for (y, row) in pixels.chunks_exact(stride).enumerate() {
+            if let Some(x) = row.iter().position(|&v| v >= 32) {
+                left = left.min(x);
+                right = right.max(row.iter().rposition(|&v| v >= 32).unwrap() + 1);
+                top = top.min(y);
+                bottom = y + 1;
+            }
+        }
+        if right == 0 {
+            return None;
+        }
+        Some(Self {
+            pixels,
+            stride,
+            origin: top * stride + left,
+            width: right - left,
+            height: bottom - top,
+        })
+    }
+
+    fn filled(&self, x: usize, y: usize, width: usize, height: usize) -> bool {
+        if y >= height {
+            return false;
+        }
+        let left = x * self.width / width;
+        let right = ((x + 1) * self.width / width).max(left + 1);
+        let top = y * self.height / height;
+        let bottom = ((y + 1) * self.height / height).max(top + 1);
+        let mut ink = 0;
+        for row in top..bottom {
+            let offset = self.origin + row * self.stride;
+            ink += self.pixels[offset + left..offset + right]
+                .iter()
+                .map(|&p| p as usize)
+                .sum::<usize>();
+        }
+        ink >= 90 * (right - left) * (bottom - top)
+    }
+
+    fn draw(&self, columns: usize, rows: usize) -> Option<Vec<String>> {
+        let height = (rows.min(12) * 2).min(columns * self.height / self.width);
+        // For a long phrase, braille gives four times the dot density.
+        let dense = height < 12;
+        let h = if dense { height * 2 } else { height };
+        if h < 10 {
+            return None;
+        }
+        let w = (self.width * h / self.height).max(1);
+        let mut lines = Vec::new();
+        if dense {
+            const DOTS: [(usize, usize); 8] = [
+                (0, 0),
+                (0, 1),
+                (0, 2),
+                (1, 0),
+                (1, 1),
+                (1, 2),
+                (0, 3),
+                (1, 3),
+            ];
+            for y in (0..h).step_by(4) {
+                let mut line = String::new();
+                for x in (0..w).step_by(2) {
+                    let mut dots = 0;
+                    for (bit, (dx, dy)) in DOTS.iter().enumerate() {
+                        if x + dx < w && self.filled(x + dx, y + dy, w, h) {
+                            dots |= 1 << bit;
+                        }
+                    }
+                    line.push(if dots == 0 {
+                        ' '
+                    } else {
+                        char::from_u32(0x2800 + dots).unwrap()
+                    });
+                }
+                lines.push(line);
+            }
+        } else {
+            for y in (0..h).step_by(2) {
+                let line = (0..w)
+                    .map(
+                        |x| match (self.filled(x, y, w, h), self.filled(x, y + 1, w, h)) {
+                            (true, true) => '█',
+                            (true, false) => '▀',
+                            (false, true) => '▄',
+                            _ => ' ',
+                        },
+                    )
+                    .collect();
+                lines.push(line);
+            }
+        }
+        lines
+            .iter()
+            .any(|line| !line.trim().is_empty())
+            .then_some(lines)
+    }
+}
+
+pub fn large_word(word: &str, width: usize, height: usize) -> Option<Vec<String>> {
+    if height < 3 || width < 5 {
+        return None;
+    }
+    let mask = Mask::shape(word)?;
+    // A line without spaces can be a single timed token. Keep connected
+    // scripts intact and wrap East Asian and Thai text between clusters.
+    if height >= 9
+        && width * mask.height < 12 * mask.width
+        && word
+            .chars()
+            .any(|c| matches!(c, 'ก'..='๛' | 'ぁ'..='ヿ' | '㐀'..='鿿' | '가'..='힣'))
+    {
+        let clusters: Vec<_> = word.grapheme_indices(true).map(|(i, _)| i).collect();
+        let mut best = None;
+        let mut best_size = (width * mask.height / mask.width).div_ceil(2);
+        for count in 2..=3.min(clusters.len()) {
+            let available = (height + 1) / count - 1;
+            if available <= best_size {
+                break;
+            }
+            let mut lines = Vec::new();
+            let mut smallest = available;
+            for i in 0..count {
+                let start = clusters[i * clusters.len() / count];
+                let end = clusters
+                    .get((i + 1) * clusters.len() / count)
+                    .copied()
+                    .unwrap_or(word.len());
+                let Some(part) =
+                    Mask::shape(&word[start..end]).and_then(|m| m.draw(width, available))
+                else {
+                    smallest = 0;
+                    break;
+                };
+                smallest = smallest.min(part.len());
+                if i != 0 {
+                    lines.push(String::new());
+                }
+                lines.extend(part);
+            }
+            if smallest > best_size {
+                best_size = smallest;
+                best = Some(lines);
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    mask.draw(width, height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn accented_text_renders_as_large_type() {
+        for word in ["café", "e\u{301}té", "Привет", "Αθήνα"] {
+            let lines = large_word(word, 100, 12).unwrap();
+            assert!(lines.len() >= 6);
+            assert!(lines.iter().all(|s| s.width() <= 100));
+            assert!(lines.iter().any(|s| s.contains('█')));
+        }
+        assert_ne!(large_word("café", 80, 10), large_word("cafe", 80, 10));
+    }
+
+    #[test]
+    #[ignore = "requires fonts for Thai, CJK, Arabic and Devanagari"]
+    fn multilingual_fonts() {
+        for word in ["คืนนี้", "東京", "안녕", "你好", "مرحبا", "नमस्ते"]
+        {
+            let block = large_word(word, 80, 12).unwrap();
+            assert!(block.len() >= 6, "{word}");
+            assert!(block.iter().any(|s| s.contains('█')), "{word}");
+        }
+        assert_ne!(large_word("นี", 80, 12), large_word("นี้", 80, 12));
+        let wrapped = large_word("僕は今日も君を想っている", 80, 16).unwrap();
+        assert!(wrapped.iter().any(String::is_empty));
+        assert!(wrapped.len() <= 16 && wrapped.iter().all(|s| s.width() <= 80));
+    }
+
+    #[test]
+    fn respects_terminal_bounds_and_input_limits() {
+        let mask = Mask::shape("élégance").unwrap();
+        for width in 1..120 {
+            for height in [1, 3, 5, 9, 14] {
+                if let Some(lines) = mask.draw(width, height) {
+                    assert!(lines.len() <= height);
+                    assert!(lines.iter().all(|s| s.width() <= width));
+                }
+            }
+        }
+        assert!(large_word("x\0y", 80, 12).is_none());
+        assert!(large_word(&"a".repeat(1025), 80, 12).is_none());
+        assert!(large_word("  ", 80, 12).is_none());
+    }
+}

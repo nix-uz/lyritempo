@@ -1,4 +1,5 @@
 mod clock;
+mod lettering;
 mod lyrics;
 mod media;
 mod terminal;
@@ -21,6 +22,7 @@ Usage: lyritempo [OPTIONS]
   --offset MS      Show words earlier (+) or later (-), default +1200 ms
   --plain          Use regular text instead of block letters
   --minimal        Hide the track, context and controls
+  --preview TEXT   Print enlarged text once without a media player
   --demo           Try an offline sample without a media player
   --debug          Print lyric source and word timing to stderr
   --debug-clock    Print playback samples and clock estimates to stderr
@@ -35,6 +37,7 @@ struct Options {
     player: String,
     debug: bool,
     debug_clock: bool,
+    preview: Option<String>,
     demo: bool,
     list: bool,
 }
@@ -61,6 +64,14 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, St
             "--debug-clock" => opts.debug_clock = true,
             "--plain" => opts.display.plain = true,
             "--minimal" => opts.display.minimal = true,
+            "--preview" => {
+                opts.preview = Some(
+                    args.next()
+                        .map(|s| media::clean(&s))
+                        .filter(|s| !s.is_empty())
+                        .ok_or("Expected text to preview")?,
+                );
+            }
             "--demo" => opts.demo = true,
             "--list-players" => opts.list = true,
             "-h" | "--help" => {
@@ -91,6 +102,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let Some(mut opts) = options(std::env::args().skip(1))? else {
         return Ok(());
     };
+    if let Some(text) = opts.preview {
+        terminal::preview(&text, opts.display.plain);
+        return Ok(());
+    }
     if opts.list {
         let sessions = Backend::new()?.sessions()?;
         if sessions.is_empty() {

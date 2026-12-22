@@ -26,7 +26,28 @@ pub struct Display {
     pub offset: i64,
 }
 
+#[derive(Default)]
+struct WordCache {
+    word: String,
+    dimensions: (usize, usize),
+    plain: bool,
+    lines: Vec<String>,
+}
+
+impl WordCache {
+    fn get(&mut self, word: &str, width: usize, height: usize, plain: bool) -> &[String] {
+        if self.word != word || self.dimensions != (width, height) || self.plain != plain {
+            self.lines = word_lines(word, width, height, plain);
+            word.clone_into(&mut self.word);
+            self.dimensions = (width, height);
+            self.plain = plain;
+        }
+        &self.lines
+    }
+}
+
 pub struct Screen {
+    cache: WordCache,
     last: Vec<Row>,
     size: (usize, usize),
 }
@@ -49,6 +70,7 @@ impl Screen {
     pub fn new() -> io::Result<Self> {
         enable_raw_mode()?;
         let screen = Self {
+            cache: WordCache::default(),
             last: Vec::new(),
             size: (0, 0),
         };
@@ -64,7 +86,7 @@ impl Screen {
     pub fn render(&mut self, frame: Frame<'_>, options: &Display) -> io::Result<()> {
         let (width, height) = terminal::size()?;
         let size = (usize::from(width.saturating_sub(1)), usize::from(height));
-        let rows = layout(&frame, options, size);
+        let rows = layout(&frame, options, size, &mut self.cache);
         if size == self.size && rows == self.last {
             return Ok(());
         }
@@ -153,7 +175,12 @@ fn time(t: Duration) -> String {
     format!("{}:{:02}", t.as_secs() / 60, t.as_secs() % 60)
 }
 
-fn layout(frame: &Frame<'_>, display: &Display, (w, h): (usize, usize)) -> Vec<Row> {
+fn layout(
+    frame: &Frame<'_>,
+    display: &Display,
+    (w, h): (usize, usize),
+    cache: &mut WordCache,
+) -> Vec<Row> {
     let mut rows = Vec::new();
     if w == 0 || h == 0 {
         return rows;
@@ -212,7 +239,7 @@ fn layout(frame: &Frame<'_>, display: &Display, (w, h): (usize, usize)) -> Vec<R
     if let Some((word, _)) = active {
         let context = chrome && h >= 10;
         let max_h = h - 2 * reserved - if context { 2 } else { 0 };
-        let lines = word_lines(word, w, max_h, display.plain);
+        let lines = cache.get(word, w, max_h, display.plain);
         let top = reserved + (max_h - lines.len()) / 2;
         for (i, line) in lines.iter().enumerate() {
             put(
@@ -264,6 +291,16 @@ fn layout(frame: &Frame<'_>, display: &Display, (w, h): (usize, usize)) -> Vec<R
     rows
 }
 
+pub fn preview(text: &str, plain: bool) {
+    let (width, height) = terminal::size().unwrap_or((81, 17));
+    let width = usize::from(width.saturating_sub(1).max(1));
+    let height = usize::from(height.saturating_sub(1).max(1));
+    for line in word_lines(text, width, height, plain) {
+        let padding = width.saturating_sub(line.width()) / 2;
+        println!("{:padding$}{}", "", line.trim_end());
+    }
+}
+
 fn word_lines(word: &str, width: usize, height: usize, plain: bool) -> Vec<String> {
     if !plain
         && word
@@ -284,6 +321,9 @@ fn word_lines(word: &str, width: usize, height: usize, plain: bool) -> Vec<Strin
                 })
                 .collect();
         }
+    }
+    if !plain && let Some(lines) = crate::lettering::large_word(word, width, height) {
+        return lines;
     }
     let mut lines = vec![String::new()];
     let mut used = 0;
@@ -818,11 +858,21 @@ fn glyph(character: char) -> [&'static str; GLYPH_HEIGHT] {
 mod tests {
     use super::*;
     #[test]
+    fn cache_tracks_text_mode_and_resize() {
+        let mut cache = WordCache::default();
+        assert!(cache.get("café", 80, 12, false).len() > 1);
+        assert_eq!(cache.get("café", 80, 12, true), ["café"]);
+        assert_eq!(cache.get("café", 80, 2, false), ["café"]);
+        assert!(cache.get("café", 80, 12, false).len() > 1);
+        assert_eq!(cache.get("เพลง", 80, 12, true), ["เพลง"]);
+    }
+
+    #[test]
     fn text_scales_and_wraps() {
         assert_eq!(word_lines("HELLO", 44, 10, false).len(), 10);
         assert_eq!(word_lines("HELLO", 29, 7, false).len(), 7);
         assert_eq!(word_lines("東京音楽", 4, 2, false), ["東京", "音楽"]);
-        assert_eq!(word_lines("เพลง", 20, 7, false), ["เพลง"]);
+        assert_eq!(word_lines("เพลง", 20, 7, true), ["เพลง"]);
         assert_eq!(fit("e\u{301}中x", 3), "e\u{301}…");
     }
 }

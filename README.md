@@ -10,7 +10,7 @@ Use a recent stable Rust toolchain with Cargo and an interactive UTF-8 terminal.
 
 | System | Playback source | Setup |
 | --- | --- | --- |
-| Linux | MPRIS on your desktop session bus | Install `pkg-config` and the D-Bus development files. On Debian or Ubuntu, run `sudo apt install pkg-config libdbus-1-dev`. |
+| Linux | MPRIS on your desktop session bus | Install the D-Bus, Pango and Cairo development files. On Debian or Ubuntu, run `sudo apt install build-essential pkg-config libdbus-1-dev libpango1.0-dev`. |
 | Windows 10 1809 or later | [Windows system media sessions](https://learn.microsoft.com/en-us/uwp/api/windows.media.control.globalsystemmediatransportcontrolssessionmanager) | Use Windows PowerShell 5.1, included with Windows, and the MSVC build tools for Rust. |
 | macOS | The current system Now Playing session | Install [nowplaying-cli](https://github.com/kirtan-shah/nowplaying-cli) with `brew install nowplaying-cli`. It uses private macOS APIs and may need an update after an OS upgrade. |
 
@@ -50,7 +50,20 @@ lyritempo --player firefox --offset 0
 
 The default lead is 1,200 ms. Choose a starting offset between −10,000 and +10,000 ms with `--offset`. Changes made with the keyboard last for the current session. Use `lyritempo --minimal --plain --offset 0` for a single word in regular text at the supplied timestamp.
 
-Block letters shrink when space is limited. Words with unsupported glyphs, including Thai and Japanese, use the terminal font. Long text wraps at grapheme boundaries.
+### Large lyrics in other languages
+
+Large lettering is on by default. Try your own text without music or a network connection.
+
+```sh
+lyritempo --preview "คืนนี้"
+lyritempo --preview "東京"
+lyritempo --preview "مرحبا"
+lyritempo --preview "café"
+```
+
+LyriTempo draws whole words using your installed fonts through Pango on Linux, Core Text on macOS and Uniscribe on Windows. The original English block alphabet stays available. Long Thai and East Asian phrases can span multiple rows. Narrow windows use finer dots or regular text when space runs out.
+
+For missing characters, install a system font for that script and restart LyriTempo. On Debian or Ubuntu, `sudo apt install fonts-noto-core fonts-noto-cjk` covers Thai, Arabic, Hindi, Chinese, Japanese, Korean and many other scripts. The terminal font needs block and Braille characters for the enlarged view. Press `t` for the original text.
 
 ## Timing and privacy
 

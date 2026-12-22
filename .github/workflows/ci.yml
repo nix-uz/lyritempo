@@ -23,13 +23,16 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libdbus-1-dev dbus-daemon
+          sudo apt-get install -y pkg-config libdbus-1-dev dbus-daemon libpango1.0-dev fonts-noto-core fonts-noto-cjk
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Test large lettering with Noto fonts
+        if: runner.os == 'Linux'
+        run: cargo test --locked multilingual_fonts -- --ignored
       - run: cargo build --release --locked
       - run: cargo run --release --locked -- --version
       - name: Check discovery on a clean session bus
