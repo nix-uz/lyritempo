@@ -148,19 +148,23 @@ pub fn large_word(word: &str, width: usize, height: usize) -> Option<Vec<String>
     if height < 3 || width < 5 {
         return None;
     }
+    // Color emoji fonts may have no monochrome mask. Use the matching
+    // text glyphs for enlarged notes and preserve the original in plain mode.
+    let notes;
+    let word = if word.contains(['🎵', '🎶']) {
+        notes = word.replace('🎵', "♪").replace('🎶', "♫");
+        notes.as_str()
+    } else {
+        word
+    };
     let mask = Mask::shape(word)?;
-    // A line without spaces can be a single timed token. Keep connected
-    // scripts intact and wrap East Asian and Thai text between clusters.
-    if height >= 9
-        && width * mask.height < 12 * mask.width
-        && word
-            .chars()
-            .any(|c| matches!(c, 'ก'..='๛' | 'ぁ'..='ヿ' | '㐀'..='鿿' | '가'..='힣'))
-    {
-        let clusters: Vec<_> = word.grapheme_indices(true).map(|(i, _)| i).collect();
+    if height >= 9 && width * mask.height < 12 * mask.width {
+        // Prefer spaces, keeping English words intact in mixed-language
+        // lyrics. For unspaced text, allow breaks beside Thai or CJK clusters.
+        let breaks = wrap_points(word);
         let mut best = None;
         let mut best_size = (width * mask.height / mask.width).div_ceil(2);
-        for count in 2..=3.min(clusters.len()) {
+        for count in 2..=3.min(breaks.len()) {
             let available = (height + 1) / count - 1;
             if available <= best_size {
                 break;
@@ -168,13 +172,13 @@ pub fn large_word(word: &str, width: usize, height: usize) -> Option<Vec<String>
             let mut lines = Vec::new();
             let mut smallest = available;
             for i in 0..count {
-                let start = clusters[i * clusters.len() / count];
-                let end = clusters
-                    .get((i + 1) * clusters.len() / count)
+                let start = breaks[i * breaks.len() / count];
+                let end = breaks
+                    .get((i + 1) * breaks.len() / count)
                     .copied()
                     .unwrap_or(word.len());
                 let Some(part) =
-                    Mask::shape(&word[start..end]).and_then(|m| m.draw(width, available))
+                    Mask::shape(word[start..end].trim()).and_then(|m| m.draw(width, available))
                 else {
                     smallest = 0;
                     break;
@@ -197,10 +201,51 @@ pub fn large_word(word: &str, width: usize, height: usize) -> Option<Vec<String>
     mask.draw(width, height)
 }
 
+fn wrap_points(word: &str) -> Vec<usize> {
+    let mut points = vec![0];
+    points.extend(
+        word.match_indices(char::is_whitespace)
+            .map(|(i, c)| i + c.len()),
+    );
+    if points.len() == 1 {
+        let mut previous_breakable = false;
+        for (i, cluster) in word.grapheme_indices(true) {
+            let breakable = cluster
+                .starts_with(|c| matches!(c, 'ก'..='๛' | 'ぁ'..='ヿ' | '㐀'..='鿿' | '가'..='힣'));
+            if i > 0 && (previous_breakable || breakable) {
+                points.push(i);
+            }
+            previous_breakable = breakable;
+        }
+    }
+    points
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn wrap_keeps_english_words_and_combining_marks_together() {
+        assert_eq!(wrap_points("Hello world"), [0, 6]);
+        assert_eq!(wrap_points("Hello 東京"), [0, 6]);
+        assert_eq!(wrap_points("Hello東京"), [0, 5, 8]);
+        assert_eq!(
+            wrap_points("คืนนี้Hello"),
+            [0, "คื".len(), "คืน".len(), "คืนนี้".len()]
+        );
+        assert_eq!(wrap_points("don't"), [0]);
+    }
+
+    #[test]
+    fn enlarged_music_notes() {
+        for (emoji, symbol) in [("🎵", "♪"), ("🎶", "♫")] {
+            let lines = large_word(emoji, 80, 12).unwrap();
+            assert_eq!(lines, large_word(symbol, 80, 12).unwrap());
+            assert!(lines.len() > 1);
+        }
+    }
 
     #[test]
     fn accented_text_renders_as_large_type() {

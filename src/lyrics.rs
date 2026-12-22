@@ -222,10 +222,10 @@ fn parse_lyricsfile_yaml(text: &str) -> Option<Lyrics> {
     words.sort_by_key(|w| w.start);
     for i in 0..words.len() {
         if words[i].end.is_none() {
-            words[i].end = words
-                .get(i + 1)
-                .map(|w| w.start)
-                .or_else(|| Some(words[i].start.saturating_add(Duration::from_secs(2))));
+            words[i].end = words.get(i + 1).map(|w| w.start).or_else(|| {
+                (!note_cue(&words[i].text))
+                    .then(|| words[i].start.saturating_add(Duration::from_secs(2)))
+            });
         }
     }
     (!words.is_empty()).then_some(Lyrics { words, source })
@@ -310,8 +310,8 @@ pub fn parse_lrc(text: &str) -> Option<Lyrics> {
 fn estimate_adaptive_timing(lines: &[TimedLine]) -> Vec<Word> {
     let mut words = Vec::new();
     for (index, line) in lines.iter().enumerate() {
-        let tokens = split_words(&crate::media::clean(&line.text));
-        if tokens.is_empty() {
+        let text = crate::media::clean(&line.text);
+        if text.is_empty() {
             continue;
         }
         let next = lines
@@ -319,6 +319,17 @@ fn estimate_adaptive_timing(lines: &[TimedLine]) -> Vec<Word> {
             .map(|l| l.start)
             .filter(|t| *t > line.start);
         let explicit = line.end.filter(|e| *e > line.start);
+        // An instrumental cue spans its timed interval, even when the next
+        // lyric is many seconds away. Keep a group of notes together.
+        if note_cue(&text) {
+            words.push(Word {
+                text,
+                start: line.start,
+                end: explicit.or(next),
+            });
+            continue;
+        }
+        let tokens = split_words(&text);
         let limit = Duration::from_millis(2500 * tokens.len() as u64);
         let duration = explicit
             .map(|e| e - line.start)
@@ -352,6 +363,18 @@ fn estimate_adaptive_timing(lines: &[TimedLine]) -> Vec<Word> {
 struct LyricWord {
     text: String,
     weight: f64,
+}
+
+fn note_cue(text: &str) -> bool {
+    let mut found = false;
+    for c in text.chars() {
+        match c {
+            '♩' | '♪' | '♫' | '♬' | '🎵' | '🎶' | '𝅘'..='𝅘𝅥𝅲' => found = true,
+            ' ' | '\u{fe0e}' | '\u{fe0f}' => {}
+            _ => return false,
+        }
+    }
+    found
 }
 
 fn split_words(text: &str) -> Vec<LyricWord> {
@@ -504,6 +527,28 @@ mod tests {
             start: Duration::from_millis(start),
             end: end.map(Duration::from_millis),
         }
+    }
+
+    #[test]
+    fn music_notes_follow_their_own_timestamps() {
+        let l = parse_lrc("[00:01]♪ ♫\n[00:15]\n[00:18]sing 🎵\n[00:20]🎶").unwrap();
+        let at = |s| {
+            l.word_at_with_timing(Duration::from_secs(s))
+                .map(|(t, _)| t)
+        };
+        assert_eq!(at(0), None);
+        assert_eq!(at(1), Some("♪ ♫"));
+        assert_eq!(at(14), Some("♪ ♫"));
+        assert_eq!(at(15), None);
+        assert_eq!(at(18), Some("sing"));
+        assert_eq!(l.words[2].text, "🎵");
+        assert_eq!(at(25), Some("🎶"));
+        let explicit = parse_lrc("[00:00]<00:01>♬<00:03>\n[00:10]Hello").unwrap();
+        assert_eq!(explicit.words[0].end, Some(Duration::from_secs(3)));
+        let yaml =
+            parse_lyricsfile_yaml("lines:\n  - words:\n      - text: ♪\n        start_ms: 500")
+                .unwrap();
+        assert_eq!(yaml.words[0].end, None);
     }
 
     #[test]

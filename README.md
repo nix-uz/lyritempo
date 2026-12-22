@@ -44,7 +44,7 @@ lyritempo --player firefox --offset -100
 | ← or `-` | Show lyrics 50 ms later |
 | → or `+` | Show lyrics 50 ms earlier |
 | `0` | Use the timestamps without an offset |
-| `t` | Toggle regular text and block lettering |
+| `t` | Toggle regular and enlarged text |
 | `m` | Toggle the word-only view |
 | `q`, Esc or Ctrl+C | Quit |
 
@@ -56,18 +56,19 @@ LyriTempo reads Matugen’s QuickShell palette from `$XDG_CACHE_HOME/quickshell-
 
 To use another Matugen JSON template, set `LYRITEMPO_COLORS` to its output path. The file needs a top-level `primary` color in `#RRGGBB` format. The other colors are optional. Run `lyritempo --preview "คืนนี้"` to check the active color in your terminal.
 
-### Large lyrics in other languages
+### Large lyrics across languages
 
 Large lettering is on by default. Try your own text without music or a network connection.
 
 ```sh
 lyritempo --preview "คืนนี้"
-lyritempo --preview "東京"
+lyritempo --preview "Hello 東京"
+lyritempo --preview "♫"
 lyritempo --preview "مرحبا"
 lyritempo --preview "café"
 ```
 
-LyriTempo draws whole words using your installed fonts through Pango on Linux, Core Text on macOS and Uniscribe on Windows. The original English block alphabet stays available. Long Thai and East Asian phrases can span multiple rows. Narrow windows use finer dots or regular text when space runs out.
+LyriTempo draws whole words using your installed fonts through Pango on Linux, Core Text on macOS and Uniscribe on Windows. English uses the same renderer as other scripts and keeps the original capitalization and punctuation. Long Thai and East Asian phrases can span multiple rows. Narrow windows use finer dots or regular text when space runs out.
 
 For missing characters, install a system font for that script and restart LyriTempo. On Debian or Ubuntu, `sudo apt install fonts-noto-core fonts-noto-cjk` covers Thai, Arabic, Hindi, Chinese, Japanese, Korean and many other scripts. The terminal font needs block and Braille characters for the enlarged view. Press `t` for the original text.
 
@@ -75,7 +76,7 @@ For missing characters, install a system font for that script and restart LyriTe
 
 LyriTempo sends the song title and artist to LRCLIB, plus album and duration when both are available. It keeps the last 12 successful lookups in memory. No account or microphone access is needed. The demo and player listing make no lyric requests.
 
-Word timestamps are used when available. For line-only lyrics, word timing is estimated from word lengths and punctuation. Exact results depend on the recording and the quality of the player timestamps. Untimed lyrics are skipped. The word area clears in instrumental gaps.
+Word timestamps are used when available. For line-only lyrics, word timing is estimated from word lengths and punctuation. Exact results depend on the recording and the quality of the player timestamps. Untimed lyrics are skipped. A line containing only musical notes such as ♪ or ♫ stays visible until its end timestamp or the next timed line. Gaps without a cue stay blank.
 
 For diagnostics, run `lyritempo --debug --debug-clock 2> lyritempo.log`. The log can contain song lyrics and player information.
 

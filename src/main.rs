@@ -21,7 +21,7 @@ Usage: lyritempo [OPTIONS]
   --list-players   List detected media sessions, then exit
   --player NAME    Follow a player by name or ID (case-insensitive substring)
   --offset MS      Show words earlier (+) or later (-), default 0 ms
-  --plain          Use regular text instead of block letters
+  --plain          Use regular text instead of enlarged letters
   --minimal        Hide the track, context and controls
   --preview TEXT   Print enlarged text once without a media player
   --demo           Try an offline sample without a media player
@@ -297,10 +297,10 @@ fn demo(tx: Sender<Update>) {
         title: "After Midnight".into(),
         artist: "LyriTempo".into(),
         album: None,
-        duration: Some(Duration::from_secs(16)),
+        duration: Some(Duration::from_secs(20)),
     };
     let lyrics = lyrics::parse_lrc(
-        "[00:00]Watch the city lights\n[00:04]Dance across the water\n[00:08]One beat at a time\n[00:12]คืนนี้ 東京 café again\n[00:16]",
+        "[00:00]Watch the city lights\n[00:04]Dance across the water\n[00:08]One beat at a time\n[00:12]คืนนี้ 東京 café again\n[00:16]♫\n[00:20]",
     );
     loop {
         let s = Session {
