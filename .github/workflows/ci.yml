@@ -5,33 +5,56 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   check:
-    runs-on: ubuntu-latest
-
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Install system dependencies
+      - uses: actions/checkout@v6
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libdbus-1-dev
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+          sudo apt-get install -y pkg-config libdbus-1-dev dbus-daemon
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
-
-      - name: Check formatting
-        run: cargo fmt --check
-
-      - name: Check
-        run: cargo check
-
-      - name: Test
-        run: cargo test
-
-      - name: Build release
-        run: cargo build --release
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - run: cargo run --release --locked -- --version
+      - name: Check discovery on a clean session bus
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- target/release/lyritempo --list-players
+      - name: Validate the media helper in Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $source = Get-Content -Raw src/media/windows.ps1
+          $null = [scriptblock]::Create($source)
+      - name: Check macOS discovery with a sample Now Playing response
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p target/test-bin
+          cat > target/test-bin/nowplaying-cli <<'SCRIPT'
+          #!/bin/sh
+          test "$*" = "get title artist album duration elapsedTime playbackRate" || exit 1
+          printf '%s\n' 'Some Song' 'Some Artist' 'null' 180 22.5 1
+          SCRIPT
+          chmod +x target/test-bin/nowplaying-cli
+          PATH="$PWD/target/test-bin:$PATH" target/release/lyritempo --list-players | grep 'Some Artist — Some Song'
+      - name: Save executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: lyritempo-${{ runner.os }}-${{ runner.arch }}
+          path: target/release/lyritempo${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error

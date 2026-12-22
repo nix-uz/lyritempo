@@ -1,119 +1,306 @@
-use std::io::{self, Write};
-use std::time::Duration;
-
+use crate::{lyrics::Lyrics, media::Session};
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
-    event::{self, Event, KeyCode},
-    execute,
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    execute, queue,
+    style::{Color, Print, ResetColor, SetForegroundColor},
     terminal::{
         self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
         enable_raw_mode,
     },
 };
+use std::io::{self, Write};
+use std::time::Duration;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 const GLYPH_HEIGHT: usize = 7;
-
-// 1.5x scaling = 3 / 2
 const SCALE_NUMERATOR: usize = 3;
 const SCALE_DENOMINATOR: usize = 2;
-
 const LETTER_SPACING: usize = 2;
 
-pub fn init() -> io::Result<()> {
-    enable_raw_mode()?;
-
-    let mut stdout = io::stdout();
-
-    execute!(
-        stdout,
-        EnterAlternateScreen,
-        Hide,
-        Clear(ClearType::All),
-        MoveTo(0, 0)
-    )?;
-
-    stdout.flush()?;
-
-    Ok(())
+#[derive(Default)]
+pub struct Display {
+    pub minimal: bool,
+    pub plain: bool,
+    pub offset: i64,
 }
 
-pub fn cleanup() {
-    let mut stdout = io::stdout();
-
-    let _ = execute!(
-        stdout,
-        Show,
-        Clear(ClearType::All),
-        MoveTo(0, 0),
-        LeaveAlternateScreen
-    );
-
-    let _ = disable_raw_mode();
-
-    let _ = stdout.flush();
+pub struct Screen {
+    last: Vec<Row>,
+    size: (usize, usize),
 }
 
-pub fn should_quit() -> bool {
-    match event::poll(Duration::from_millis(0)) {
-        Ok(true) => match event::read() {
-            Ok(Event::Key(key)) => {
-                matches!(key.code, KeyCode::Char('q') | KeyCode::Char('Q'))
-            }
-            _ => false,
-        },
+#[derive(PartialEq, Debug)]
+struct Row {
+    y: usize,
+    text: String,
+    color: Color,
+}
 
-        _ => false,
+pub struct Frame<'a> {
+    pub session: Option<&'a Session>,
+    pub position: Duration,
+    pub lyrics: Option<&'a Lyrics>,
+    pub message: &'a str,
+}
+
+impl Screen {
+    pub fn new() -> io::Result<Self> {
+        enable_raw_mode()?;
+        let screen = Self {
+            last: Vec::new(),
+            size: (0, 0),
+        };
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            Hide,
+            Clear(ClearType::All)
+        )?;
+        Ok(screen)
     }
-}
 
-pub fn render(word: Option<&str>) {
-    let mut stdout = io::stdout();
-
-    let word = match word {
-        Some(word) if !word.trim().is_empty() => word.trim(),
-        _ => "♪",
-    };
-
-    let lines = render_word(word);
-
-    let (terminal_width, terminal_height) = terminal_size();
-
-    let content_width = lines
-        .iter()
-        .map(|line| display_width(line))
-        .max()
-        .unwrap_or(0);
-
-    let content_height = lines.len();
-
-    let left_padding = if content_width < terminal_width {
-        (terminal_width - content_width) / 2
-    } else {
-        0
-    };
-
-    let top_padding = if content_height < terminal_height {
-        (terminal_height - content_height) / 2
-    } else {
-        0
-    };
-
-    let _ = execute!(
-        stdout,
-        MoveTo(0, 0),
-        Clear(ClearType::All),
-        MoveTo(left_padding as u16, top_padding as u16)
-    );
-
-    for (index, line) in lines.iter().enumerate() {
-        if index > 0 {
-            let _ = write!(stdout, "\r\n{}", " ".repeat(left_padding));
+    pub fn render(&mut self, frame: Frame<'_>, options: &Display) -> io::Result<()> {
+        let (width, height) = terminal::size()?;
+        let size = (usize::from(width.saturating_sub(1)), usize::from(height));
+        let rows = layout(&frame, options, size);
+        if size == self.size && rows == self.last {
+            return Ok(());
         }
-
-        let _ = write!(stdout, "{line}");
+        let mut out = io::stdout().lock();
+        if size != self.size {
+            queue!(out, Clear(ClearType::All))?;
+        } else {
+            for row in &self.last {
+                if !rows.contains(row) {
+                    queue!(out, MoveTo(0, row.y as u16), Clear(ClearType::CurrentLine))?;
+                }
+            }
+        }
+        for row in &rows {
+            if size != self.size || !self.last.contains(row) {
+                let x = size.0.saturating_sub(row.text.width()) / 2;
+                queue!(
+                    out,
+                    MoveTo(x as u16, row.y as u16),
+                    SetForegroundColor(row.color),
+                    Print(&row.text),
+                    ResetColor
+                )?;
+            }
+        }
+        out.flush()?;
+        self.last = rows;
+        self.size = size;
+        Ok(())
     }
+}
 
-    let _ = stdout.flush();
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), ResetColor, Show, LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+    }
+}
+
+pub fn input(display: &mut Display) -> io::Result<bool> {
+    if event::poll(Duration::from_millis(30))?
+        && let Event::Key(key) = event::read()?
+        && key.kind != KeyEventKind::Release
+    {
+        match key.code {
+            KeyCode::Char('q' | 'Q') | KeyCode::Esc => return Ok(false),
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                return Ok(false);
+            }
+            KeyCode::Char('m' | 'M') => display.minimal = !display.minimal,
+            KeyCode::Char('t' | 'T') => display.plain = !display.plain,
+            KeyCode::Left | KeyCode::Char('-') => {
+                display.offset = (display.offset - 50).max(-10000)
+            }
+            KeyCode::Right | KeyCode::Char('+' | '=') => {
+                display.offset = (display.offset + 50).min(10000)
+            }
+            KeyCode::Char('0') => display.offset = 0,
+            _ => {}
+        }
+    }
+    Ok(true)
+}
+
+fn fit(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if text.width() <= width {
+        return text.into();
+    }
+    let mut used = 0;
+    let mut result = String::new();
+    for g in text.graphemes(true) {
+        used += g.width();
+        if used >= width {
+            break;
+        }
+        result.push_str(g);
+    }
+    result.push('…');
+    result
+}
+
+fn time(t: Duration) -> String {
+    format!("{}:{:02}", t.as_secs() / 60, t.as_secs() % 60)
+}
+
+fn layout(frame: &Frame<'_>, display: &Display, (w, h): (usize, usize)) -> Vec<Row> {
+    let mut rows = Vec::new();
+    if w == 0 || h == 0 {
+        return rows;
+    }
+    let mut put = |y, text: &str, color| {
+        rows.push(Row {
+            y,
+            text: fit(text, w),
+            color,
+        })
+    };
+    let Some(s) = frame.session else {
+        if h >= 5 {
+            put(h / 2 - 2, "LyriTempo", Color::Cyan);
+        }
+        put(h / 2, frame.message, Color::Reset);
+        if h >= 5 {
+            put(h / 2 + 2, "q  quit", Color::DarkGrey);
+        }
+        return rows;
+    };
+    let chrome = !display.minimal && h >= 7;
+    let reserved = if chrome { 3 } else { 0 };
+    if chrome {
+        let state = if s.playing { "Playing" } else { "Paused" };
+        put(
+            0,
+            &format!("{}  ·  {}", s.track.title, s.track.artist),
+            Color::Reset,
+        );
+        put(1, &format!("{state}  /  {}", s.name), Color::DarkCyan);
+        let mut progress = time(frame.position);
+        if let Some(length) = s.track.duration {
+            let n = w.saturating_sub(20).min(32);
+            let done =
+                (n as f64 * (frame.position.as_secs_f64() / length.as_secs_f64()).min(1.)) as usize;
+            progress = format!(
+                "{progress}  {}{}  {}",
+                "━".repeat(done),
+                "─".repeat(n - done),
+                time(length)
+            );
+        }
+        put(h - 2, &progress, Color::DarkCyan);
+        put(
+            h - 1,
+            &format!(
+                "{:+} ms  ·  ←/→ sync  ·  t text  ·  m minimal  ·  q quit",
+                display.offset
+            ),
+            Color::DarkGrey,
+        );
+    }
+    let lookup = crate::clock::lookup(frame.position, display.offset);
+    let active = frame.lyrics.and_then(|l| l.word_at_with_timing(lookup));
+    if let Some((word, _)) = active {
+        let context = chrome && h >= 10;
+        let max_h = h - 2 * reserved - if context { 2 } else { 0 };
+        let lines = word_lines(word, w, max_h, display.plain);
+        let top = reserved + (max_h - lines.len()) / 2;
+        for (i, line) in lines.iter().enumerate() {
+            put(
+                top + i,
+                line,
+                if s.playing {
+                    Color::Cyan
+                } else {
+                    Color::DarkCyan
+                },
+            );
+        }
+        if context && let Some(lyrics) = frame.lyrics {
+            let i = lyrics.words.partition_point(|word| word.start <= lookup) - 1;
+            let mut left = i;
+            let mut right = i;
+            let mut width = word.width() + 4;
+            for n in 1..=4 {
+                if let Some(j) = i.checked_sub(n)
+                    && j + 1 == left
+                    && width + lyrics.words[j].text.width() < w
+                {
+                    width += lyrics.words[j].text.width() + 1;
+                    left = j;
+                }
+                if let Some(next) = lyrics.words.get(i + n)
+                    && right + 1 == i + n
+                    && width + next.text.width() < w
+                {
+                    width += next.text.width() + 1;
+                    right += 1;
+                }
+            }
+            let text = (left..=right)
+                .map(|j| {
+                    if j == i {
+                        format!("‹ {word} ›")
+                    } else {
+                        lyrics.words[j].text.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            put(top + lines.len() + 1, &text, Color::Reset);
+        }
+    } else if !display.minimal && !frame.message.is_empty() {
+        put(h / 2, frame.message, Color::DarkGrey);
+    }
+    rows
+}
+
+fn word_lines(word: &str, width: usize, height: usize, plain: bool) -> Vec<String> {
+    if !plain
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || " !?.,-'\"♪".contains(c))
+    {
+        let count = word.chars().count();
+        if height >= 10 && count * 9 <= width + 2 {
+            return render_word(word);
+        }
+        if height >= 7 && count * 6 <= width + 1 {
+            return (0..7)
+                .map(|y| {
+                    word.chars()
+                        .map(|c| glyph(c)[y])
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+        }
+    }
+    let mut lines = vec![String::new()];
+    let mut used = 0;
+    for g in word.graphemes(true) {
+        if used + g.width() > width {
+            if lines.len() == height || g.width() > width {
+                let last = lines.last_mut().unwrap();
+                *last = fit(&format!("{last}…"), width);
+                break;
+            }
+            lines.push(String::new());
+            used = 0;
+        }
+        lines.last_mut().unwrap().push_str(g);
+        used += g.width();
+    }
+    lines
 }
 
 fn render_word(word: &str) -> Vec<String> {
@@ -627,15 +814,15 @@ fn glyph(character: char) -> [&'static str; GLYPH_HEIGHT] {
         ],
     }
 }
-
-fn terminal_size() -> (usize, usize) {
-    match terminal::size() {
-        Ok((width, height)) if width > 0 && height > 0 => (width as usize, height as usize),
-
-        _ => (80, 24),
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn text_scales_and_wraps() {
+        assert_eq!(word_lines("HELLO", 44, 10, false).len(), 10);
+        assert_eq!(word_lines("HELLO", 29, 7, false).len(), 7);
+        assert_eq!(word_lines("東京音楽", 4, 2, false), ["東京", "音楽"]);
+        assert_eq!(word_lines("เพลง", 20, 7, false), ["เพลง"]);
+        assert_eq!(fit("e\u{301}中x", 3), "e\u{301}…");
     }
-}
-
-fn display_width(text: &str) -> usize {
-    text.chars().count()
 }

@@ -1,101 +1,74 @@
-# Spotly
+# LyriTempo
 
-A lightweight terminal Spotify lyrics client written in Rust.
+Follow a song word by word in your terminal. LyriTempo watches desktop media sessions, looks up timed lyrics on [LRCLIB](https://lrclib.net/), and shows the current word with nearby lyrics, track details and playback progress.
 
-Spotly displays synchronized lyrics directly in your terminal while you listen to music with Spotify.
+Run `lyritempo --demo` to try the display and timing controls offline.
 
-[![CI](https://github.com/nyxuz/spotly/actions/workflows/ci.yml/badge.svg)](https://github.com/nyxuz/spotly/actions/workflows/ci.yml)
-[![License](https://img.shields.io/github/license/nyxuz/spotly)](LICENSE)
+## Install
 
-![Spotly screenshot](assets/screenshot.png)
+Use a recent stable Rust toolchain with Cargo and an interactive UTF-8 terminal. Set up playback discovery for your system first.
 
-## Features
+| System | Playback source | Setup |
+| --- | --- | --- |
+| Linux | MPRIS on your desktop session bus | Install `pkg-config` and the D-Bus development files. On Debian or Ubuntu, run `sudo apt install pkg-config libdbus-1-dev`. |
+| Windows 10 1809 or later | [Windows system media sessions](https://learn.microsoft.com/en-us/uwp/api/windows.media.control.globalsystemmediatransportcontrolssessionmanager) | Use Windows PowerShell 5.1, included with Windows, and the MSVC build tools for Rust. |
+| macOS | The current system Now Playing session | Install [nowplaying-cli](https://github.com/kirtan-shah/nowplaying-cli) with `brew install nowplaying-cli`. It uses private macOS APIs and may need an update after an OS upgrade. |
 
-* Spotify track detection through MPRIS
-* Synchronized lyrics from LRCLIB
-* Word-by-word lyric display
-* Local playback clock for smoother synchronization
-* Automatic handling of pause, resume, seek, and track changes
-* `♪` fallback when lyrics are unavailable
-* Optional synchronization debug output
-* Lightweight terminal-only interface
+From the project directory, run
 
-## Requirements
-
-* Linux
-* Spotify
-* MPRIS support
-* Rust and Cargo
-
-## Installation
-
-Clone the repository and install Spotly with Cargo:
-
-```bash
-git clone https://github.com/nyxuz/spotly.git
-cd spotly
+```sh
 cargo install --path . --locked
+lyritempo
 ```
 
-> If `spotly` is not found after installation, make sure `$HOME/.cargo/bin` is in your `PATH`.
+If the command is missing, add Cargo's bin directory to your PATH. The default is `~/.cargo/bin` on Linux and macOS or `%USERPROFILE%\.cargo\bin` on Windows. You can also run `cargo run --locked -- --demo` from the checkout.
 
-## Usage
+## Find a player
 
-Start Spotify and play a song, then run:
+Start a song in Spotify, YouTube Music, Liner, Riff, or another app that shares its playback with the operating system. LyriTempo prefers playing sessions over paused ones and keeps the same player when several are playing. You can start the app before your player and leave it open when switching players.
 
-```bash
-spotly
+```sh
+lyritempo --list-players
+lyritempo --player spotify
+lyritempo --player firefox --offset 0
 ```
 
-Press `q` or `Q` to quit.
+- On Linux and Windows, pass any part of the name or ID shown by `--list-players`. Matching ignores case. A browser tab may appear under the browser's name. Electron apps may also report a generic name.
+- On macOS, the helper exposes a single session named `Now Playing`. Switch sources in macOS and run LyriTempo without a player filter.
+- If a song is missing, check that your desktop media controls show its title and artist. A player that hides its media session or metadata cannot be detected. If it omits position, timing starts when LyriTempo first sees the song and seeks cannot be tracked reliably.
 
-## Debugging
+## Adjust the display
 
-Enable synchronization debugging:
+| Key | Action |
+| --- | --- |
+| ← or `-` | Show lyrics 50 ms later |
+| → or `+` | Show lyrics 50 ms earlier |
+| `0` | Use the timestamps without an offset |
+| `t` | Toggle regular text and block lettering |
+| `m` | Toggle the word-only view |
+| `q`, Esc or Ctrl+C | Quit |
 
-```bash
-spotly --debug
-```
+The default lead is 1,200 ms. Choose a starting offset between −10,000 and +10,000 ms with `--offset`. Changes made with the keyboard last for the current session. Use `lyritempo --minimal --plain --offset 0` for a single word in regular text at the supplied timestamp.
 
-For playback clock diagnostics:
+Block letters shrink when space is limited. Words with unsupported glyphs, including Thai and Japanese, use the terminal font. Long text wraps at grapheme boundaries.
 
-```bash
-spotly --debug-clock
-```
+## Timing and privacy
 
-To keep debug output separate from the terminal UI:
+LyriTempo sends the song title and artist to LRCLIB, plus album and duration when both are available. It keeps the last 12 successful lookups in memory. No account or microphone access is needed. The demo and player listing make no lyric requests.
 
-```bash
-spotly --debug 2> /tmp/spotly-debug.log
-tail -f /tmp/spotly-debug.log
-```
+Word timestamps are used when available. For line-only lyrics, word timing is estimated from word lengths and punctuation. Exact results depend on the recording and the quality of the player timestamps. Untimed lyrics are skipped. The word area clears in instrumental gaps.
 
-## Lyrics
-
-Spotly retrieves lyrics from LRCLIB.
-
-Lyrics availability and synchronization accuracy depend on the data provided by LRCLIB. Some tracks may only have plain lyrics, while others may not have lyrics available.
+For diagnostics, run `lyritempo --debug --debug-clock 2> lyritempo.log`. The log can contain song lyrics and player information.
 
 ## Development
 
-Run tests:
-
-```bash
-cargo test
-```
-
-Check the project:
-
-```bash
-cargo check
-```
-
-Check formatting:
-
-```bash
+```sh
 cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --release --locked
 ```
 
-## License
+GitHub Actions builds and tests Linux, Windows and macOS, then saves the executable for each runner as a workflow artifact. Live playback requires an interactive desktop session.
 
-Spotly is licensed under the MIT License.
+[MIT license](LICENSE)
