@@ -30,7 +30,7 @@ Start a song in Spotify, YouTube Music, Liner, Riff, or another app that shares 
 ```sh
 lyritempo --list-players
 lyritempo --player spotify
-lyritempo --player firefox --offset 0
+lyritempo --player firefox --offset -100
 ```
 
 - On Linux and Windows, pass any part of the name or ID shown by `--list-players`. Matching ignores case. A browser tab may appear under the browser's name. Electron apps may also report a generic name.
@@ -48,7 +48,13 @@ lyritempo --player firefox --offset 0
 | `m` | Toggle the word-only view |
 | `q`, Esc or Ctrl+C | Quit |
 
-The default lead is 1,200 ms. Choose a starting offset between −10,000 and +10,000 ms with `--offset`. Changes made with the keyboard last for the current session. Use `lyritempo --minimal --plain --offset 0` for a single word in regular text at the supplied timestamp.
+LyriTempo starts at 0 ms and follows the supplied timestamps. Choose a starting offset between −10,000 and +10,000 ms with `--offset`. Changes made with the keyboard last for the current session. Use `lyritempo --minimal --plain` for a single word in regular text at the supplied timestamp.
+
+### Matugen colors
+
+LyriTempo reads Matugen’s QuickShell palette from `$XDG_CACHE_HOME/quickshell-colors.json` (normally `~/.cache/quickshell-colors.json`). The active word uses `primary`, the progress bar and paused lyrics use `secondary`, and the surrounding text uses `text` and `subtext`. The display picks up changes within a second. Without a palette, LyriTempo uses terminal colors. A nonempty `NO_COLOR` disables colors.
+
+To use another Matugen JSON template, set `LYRITEMPO_COLORS` to its output path. The file needs a top-level `primary` color in `#RRGGBB` format. The other colors are optional. Run `lyritempo --preview "คืนนี้"` to check the active color in your terminal.
 
 ### Large lyrics in other languages
 

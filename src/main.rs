@@ -3,6 +3,7 @@ mod lettering;
 mod lyrics;
 mod media;
 mod terminal;
+mod theme;
 
 use clock::PlaybackClock;
 use lyrics::{Lyrics, Track};
@@ -19,7 +20,7 @@ Usage: lyritempo [OPTIONS]
 
   --list-players   List detected media sessions, then exit
   --player NAME    Follow a player by name or ID (case-insensitive substring)
-  --offset MS      Show words earlier (+) or later (-), default +1200 ms
+  --offset MS      Show words earlier (+) or later (-), default 0 ms
   --plain          Use regular text instead of block letters
   --minimal        Hide the track, context and controls
   --preview TEXT   Print enlarged text once without a media player
@@ -44,7 +45,6 @@ struct Options {
 
 fn options(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
     let mut opts = Options::default();
-    opts.display.offset = 1200;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--player" => {
@@ -103,7 +103,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     if let Some(text) = opts.preview {
-        terminal::preview(&text, opts.display.plain);
+        terminal::preview(&text, opts.display.plain)?;
         return Ok(());
     }
     if opts.list {
@@ -325,6 +325,10 @@ fn demo(tx: Sender<Update>) {
 
 #[test]
 fn parses_user_preferences() {
+    assert_eq!(
+        options(std::iter::empty()).unwrap().unwrap().display.offset,
+        0
+    );
     let args = [
         "--offset",
         "-125",

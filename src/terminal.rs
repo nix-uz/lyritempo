@@ -1,4 +1,8 @@
-use crate::{lyrics::Lyrics, media::Session};
+use crate::{
+    lyrics::Lyrics,
+    media::Session,
+    theme::{Palette, Theme},
+};
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
@@ -9,7 +13,7 @@ use crossterm::{
         enable_raw_mode,
     },
 };
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::time::Duration;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -47,6 +51,7 @@ impl WordCache {
 }
 
 pub struct Screen {
+    theme: Theme,
     cache: WordCache,
     last: Vec<Row>,
     size: (usize, usize),
@@ -70,6 +75,7 @@ impl Screen {
     pub fn new() -> io::Result<Self> {
         enable_raw_mode()?;
         let screen = Self {
+            theme: Theme::new(),
             cache: WordCache::default(),
             last: Vec::new(),
             size: (0, 0),
@@ -86,7 +92,7 @@ impl Screen {
     pub fn render(&mut self, frame: Frame<'_>, options: &Display) -> io::Result<()> {
         let (width, height) = terminal::size()?;
         let size = (usize::from(width.saturating_sub(1)), usize::from(height));
-        let rows = layout(&frame, options, size, &mut self.cache);
+        let rows = layout(&frame, options, size, &mut self.cache, self.theme.colors());
         if size == self.size && rows == self.last {
             return Ok(());
         }
@@ -180,6 +186,7 @@ fn layout(
     display: &Display,
     (w, h): (usize, usize),
     cache: &mut WordCache,
+    colors: Palette,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     if w == 0 || h == 0 {
@@ -194,11 +201,11 @@ fn layout(
     };
     let Some(s) = frame.session else {
         if h >= 5 {
-            put(h / 2 - 2, "LyriTempo", Color::Cyan);
+            put(h / 2 - 2, "LyriTempo", colors.primary);
         }
-        put(h / 2, frame.message, Color::Reset);
+        put(h / 2, frame.message, colors.text);
         if h >= 5 {
-            put(h / 2 + 2, "q  quit", Color::DarkGrey);
+            put(h / 2 + 2, "q  quit", colors.muted);
         }
         return rows;
     };
@@ -209,9 +216,9 @@ fn layout(
         put(
             0,
             &format!("{}  ·  {}", s.track.title, s.track.artist),
-            Color::Reset,
+            colors.text,
         );
-        put(1, &format!("{state}  /  {}", s.name), Color::DarkCyan);
+        put(1, &format!("{state}  /  {}", s.name), colors.secondary);
         let mut progress = time(frame.position);
         if let Some(length) = s.track.duration {
             let n = w.saturating_sub(20).min(32);
@@ -224,14 +231,15 @@ fn layout(
                 time(length)
             );
         }
-        put(h - 2, &progress, Color::DarkCyan);
+        put(h - 2, &progress, colors.secondary);
         put(
             h - 1,
             &format!(
-                "{:+} ms  ·  ←/→ sync  ·  t text  ·  m minimal  ·  q quit",
+                "{}{} ms  ·  ←/→ sync  ·  t text  ·  m minimal  ·  q quit",
+                if display.offset > 0 { "+" } else { "" },
                 display.offset
             ),
-            Color::DarkGrey,
+            colors.muted,
         );
     }
     let lookup = crate::clock::lookup(frame.position, display.offset);
@@ -246,9 +254,9 @@ fn layout(
                 top + i,
                 line,
                 if s.playing {
-                    Color::Cyan
+                    colors.primary
                 } else {
-                    Color::DarkCyan
+                    colors.secondary
                 },
             );
         }
@@ -283,22 +291,31 @@ fn layout(
                 })
                 .collect::<Vec<_>>()
                 .join(" ");
-            put(top + lines.len() + 1, &text, Color::Reset);
+            put(top + lines.len() + 1, &text, colors.text);
         }
     } else if !display.minimal && !frame.message.is_empty() {
-        put(h / 2, frame.message, Color::DarkGrey);
+        put(h / 2, frame.message, colors.muted);
     }
     rows
 }
 
-pub fn preview(text: &str, plain: bool) {
+pub fn preview(text: &str, plain: bool) -> io::Result<()> {
     let (width, height) = terminal::size().unwrap_or((81, 17));
     let width = usize::from(width.saturating_sub(1).max(1));
     let height = usize::from(height.saturating_sub(1).max(1));
+    let mut out = io::stdout().lock();
+    let color = out.is_terminal();
+    if color {
+        queue!(out, SetForegroundColor(Theme::new().colors().primary))?;
+    }
     for line in word_lines(text, width, height, plain) {
         let padding = width.saturating_sub(line.width()) / 2;
-        println!("{:padding$}{}", "", line.trim_end());
+        writeln!(out, "{:padding$}{}", "", line.trim_end())?;
     }
+    if color {
+        queue!(out, ResetColor)?;
+    }
+    out.flush()
 }
 
 fn word_lines(word: &str, width: usize, height: usize, plain: bool) -> Vec<String> {
