@@ -39,12 +39,15 @@ lyritempo --player firefox --offset -100
 
 ## Adjust the display
 
+Run `lyritempo --no-context` to hide the small lyric line below the current word while keeping track details, progress and controls visible. Press `c` to toggle that line during playback.
+
 | Key | Action |
 | --- | --- |
 | ← or `-` | Show lyrics 50 ms later |
 | → or `+` | Show lyrics 50 ms earlier |
 | `0` | Use the timestamps without an offset |
 | `t` | Toggle regular and enlarged text |
+| `c` | Show or hide the small lyric line |
 | `m` | Toggle the word-only view |
 | `q`, Esc or Ctrl+C | Quit |
 

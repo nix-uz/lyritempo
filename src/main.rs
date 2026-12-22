@@ -22,6 +22,7 @@ Usage: lyritempo [OPTIONS]
   --player NAME    Follow a player by name or ID (case-insensitive substring)
   --offset MS      Show words earlier (+) or later (-), default 0 ms
   --plain          Use regular text instead of enlarged letters
+  --no-context     Hide the small lyric line below the current word
   --minimal        Hide the track, context and controls
   --preview TEXT   Print enlarged text once without a media player
   --demo           Try an offline sample without a media player
@@ -30,7 +31,7 @@ Usage: lyritempo [OPTIONS]
   -h, --help       Show this help
   -V, --version    Show version
 
-Keys: ←/→ adjust by 50 ms, 0 reset, t text, m minimal, q quit";
+Keys: ←/→ adjust by 50 ms, 0 reset, t text, c context, m minimal, q quit";
 
 #[derive(Default)]
 struct Options {
@@ -63,6 +64,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, St
             "--debug" => opts.debug = true,
             "--debug-clock" => opts.debug_clock = true,
             "--plain" => opts.display.plain = true,
+            "--no-context" => opts.display.hide_context = true,
             "--minimal" => opts.display.minimal = true,
             "--preview" => {
                 opts.preview = Some(
@@ -325,10 +327,14 @@ fn demo(tx: Sender<Update>) {
 
 #[test]
 fn parses_user_preferences() {
-    assert_eq!(
-        options(std::iter::empty()).unwrap().unwrap().display.offset,
-        0
-    );
+    let defaults = options(std::iter::empty()).unwrap().unwrap();
+    assert_eq!(defaults.display.offset, 0);
+    assert!(!defaults.display.hide_context);
+    let hidden = options(["--no-context".into()].into_iter())
+        .unwrap()
+        .unwrap();
+    assert!(hidden.display.hide_context);
+    assert!(!hidden.display.minimal);
     let args = [
         "--offset",
         "-125",

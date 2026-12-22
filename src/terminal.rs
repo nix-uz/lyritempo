@@ -21,6 +21,7 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Default)]
 pub struct Display {
     pub minimal: bool,
+    pub hide_context: bool,
     pub plain: bool,
     pub offset: i64,
 }
@@ -134,9 +135,10 @@ pub fn input(display: &mut Display) -> io::Result<bool> {
     {
         match key.code {
             KeyCode::Char('q' | 'Q') | KeyCode::Esc => return Ok(false),
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('c' | 'C') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 return Ok(false);
             }
+            KeyCode::Char('c' | 'C') => display.hide_context = !display.hide_context,
             KeyCode::Char('m' | 'M') => display.minimal = !display.minimal,
             KeyCode::Char('t' | 'T') => display.plain = !display.plain,
             KeyCode::Left | KeyCode::Char('-') => {
@@ -230,7 +232,7 @@ fn layout(
         put(
             h - 1,
             &format!(
-                "{}{} ms  ·  ←/→ sync  ·  t text  ·  m minimal  ·  q quit",
+                "{}{} ms  ·  ←/→ sync  ·  t text  ·  c context  ·  m minimal  ·  q quit",
                 if display.offset > 0 { "+" } else { "" },
                 display.offset
             ),
@@ -240,7 +242,7 @@ fn layout(
     let lookup = crate::clock::lookup(frame.position, display.offset);
     let active = frame.lyrics.and_then(|l| l.word_at_with_timing(lookup));
     if let Some((word, _)) = active {
-        let context = chrome && h >= 10;
+        let context = !display.hide_context && chrome && h >= 10;
         let max_h = h - 2 * reserved - if context { 2 } else { 0 };
         let lines = cache.get(word, w, max_h, display.plain);
         let top = reserved + (max_h - lines.len()) / 2;
@@ -338,6 +340,47 @@ fn word_lines(word: &str, width: usize, height: usize, plain: bool) -> Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hiding_context_keeps_the_word_and_player_controls() {
+        let session = Session {
+            name: "Player".into(),
+            id: "player".into(),
+            playing: true,
+            rate: 1.,
+            position: Some(Duration::ZERO),
+            sampled_at: std::time::Instant::now(),
+            track: crate::lyrics::Track {
+                title: "Song".into(),
+                ..Default::default()
+            },
+        };
+        let lyrics = crate::lyrics::parse_lrc("[00:00]Hello world").unwrap();
+        let frame = Frame {
+            session: Some(&session),
+            position: Duration::ZERO,
+            lyrics: Some(&lyrics),
+            message: "",
+        };
+        let mut cache = WordCache::default();
+        let mut draw =
+            |display: &Display| layout(&frame, display, (80, 24), &mut cache, Palette::default());
+        let mut display = Display {
+            plain: true,
+            ..Default::default()
+        };
+        let visible = draw(&display);
+        assert!(visible.iter().any(|row| row.text == "‹ Hello › world"));
+        display.hide_context = true;
+        let hidden = draw(&display);
+        assert!(!hidden.iter().any(|row| row.text.contains("world")));
+        assert!(hidden.iter().any(|row| row.text == "Hello"));
+        for y in [0, 1, 22, 23] {
+            assert!(hidden.contains(visible.iter().find(|row| row.y == y).unwrap()));
+        }
+        display.hide_context = false;
+        assert_eq!(draw(&display), visible);
+    }
+
     #[test]
     fn cache_tracks_text_mode_and_resize() {
         let mut cache = WordCache::default();
