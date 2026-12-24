@@ -1,7 +1,7 @@
 #include <CoreText/CoreText.h>
 #include <CoreGraphics/CoreGraphics.h>
 
-int lyri_raster(const char *text, unsigned char *pixels, int width, int height) {
+int lyri_raster(const char *text, unsigned char *pixels, int width, int height, int *baseline) {
     CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
     CGContextRef ctx = CGBitmapContextCreate(pixels, width, height, 8, width, gray, kCGImageAlphaNone);
     CGColorSpaceRelease(gray);
@@ -19,7 +19,8 @@ int lyri_raster(const char *text, unsigned char *pixels, int width, int height) 
     int ok = !CGRectIsEmpty(ink) && ink.size.width < width && ink.size.height < height;
     if (ok) {
         CGContextSetGrayFillColor(ctx, 1, 1);
-        CGContextSetTextPosition(ctx, 1 - ink.origin.x, height - 1 - CGRectGetMaxY(ink));
+        *baseline = 1 + (int)CGRectGetMaxY(ink);
+        CGContextSetTextPosition(ctx, 1 - ink.origin.x, height - *baseline);
         CTLineDraw(line, ctx);
         CGContextFlush(ctx);
     }

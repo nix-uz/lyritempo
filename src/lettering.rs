@@ -5,7 +5,21 @@ use std::ffi::{CString, c_char, c_int};
 use unicode_segmentation::UnicodeSegmentation;
 
 unsafe extern "C" {
-    fn lyri_raster(text: *const c_char, pixels: *mut u8, width: c_int, height: c_int) -> c_int;
+    fn lyri_raster(
+        text: *const c_char,
+        pixels: *mut u8,
+        width: c_int,
+        height: c_int,
+        baseline: *mut c_int,
+    ) -> c_int;
+}
+
+pub const MAX_ROWS: usize = 12;
+
+// The 64 px native font gets 56 pixels above the baseline and 16 below.
+// Express the result in half cells so both drawing modes share the same origin.
+pub fn baseline(rows: usize) -> usize {
+    (rows * 2 * 56 + 36) / 72
 }
 
 struct Mask {
@@ -14,6 +28,8 @@ struct Mask {
     origin: usize,
     width: usize,
     height: usize,
+    // Distance from the cropped top to the baseline. Some marks sit entirely below it.
+    baseline: i32,
 }
 
 impl Mask {
@@ -25,8 +41,9 @@ impl Mask {
         let rows = 160;
         let mut pixels = vec![0; stride * rows];
         let text = CString::new(word).ok()?;
+        let mut baseline = 0;
         // SAFETY: text is terminated and valid for this synchronous call.
-        // The native engines write only to the supplied stride × rows buffer.
+        // The native engines write only to the supplied stride × rows buffer and baseline.
         // The stride is a multiple of four, as required by Cairo's A8 format.
         if unsafe {
             lyri_raster(
@@ -34,6 +51,7 @@ impl Mask {
                 pixels.as_mut_ptr(),
                 stride as c_int,
                 rows as c_int,
+                &mut baseline,
             )
         } == 0
         {
@@ -62,6 +80,7 @@ impl Mask {
             origin: top * stride + left,
             width: right - left,
             height: bottom - top,
+            baseline: baseline - top as i32,
         })
     }
 
@@ -85,14 +104,35 @@ impl Mask {
     }
 
     fn draw(&self, columns: usize, rows: usize) -> Option<Vec<String>> {
-        let height = (rows.min(12) * 2).min(columns * self.height / self.width);
-        // For a long phrase, braille gives four times the dot density.
-        let dense = height < 12;
-        let h = if dense { height * 2 } else { height };
-        if h < 10 {
+        // All three backends use a 64 px font. Reserve the same space for
+        // ascenders and descenders even when this word has neither.
+        let rows = rows.min(MAX_ROWS);
+        if rows < 3 || columns == 0 {
             return None;
         }
-        let w = (self.width * h / self.height).max(1);
+        let baseline = baseline(rows);
+        let above = self.baseline.max(1) as f64;
+        let below = (self.height as i32 - self.baseline).max(1) as f64;
+        let scale = (rows as f64 * 2.0 / 72.0)
+            .min(baseline as f64 / above)
+            .min((rows * 2 - baseline) as f64 / below)
+            .min(columns as f64 / self.width as f64);
+        if scale * 64.0 < 5.0 {
+            return None;
+        }
+        // Braille doubles the sampling resolution on both axes.
+        let dense = scale * 48.0 < 12.0;
+        let density = if dense { 2 } else { 1 };
+        let zoom = scale * density as f64;
+        let w = ((self.width as f64 * zoom).round() as usize).max(1);
+        let top = (baseline * density) as i32 - (self.baseline as f64 * zoom).round() as i32;
+        let bottom = (baseline * density) as i32
+            + ((self.height as i32 - self.baseline) as f64 * zoom).round() as i32;
+        let h = (bottom - top).max(1) as usize;
+        let filled = |x, y| {
+            let local_y = y as i32 - top;
+            local_y >= 0 && self.filled(x, local_y as usize, w, h)
+        };
         let mut lines = Vec::new();
         if dense {
             const DOTS: [(usize, usize); 8] = [
@@ -105,12 +145,12 @@ impl Mask {
                 (0, 3),
                 (1, 3),
             ];
-            for y in (0..h).step_by(4) {
+            for y in (0..rows * 4).step_by(4) {
                 let mut line = String::new();
                 for x in (0..w).step_by(2) {
                     let mut dots = 0;
                     for (bit, (dx, dy)) in DOTS.iter().enumerate() {
-                        if x + dx < w && self.filled(x + dx, y + dy, w, h) {
+                        if x + dx < w && filled(x + dx, y + dy) {
                             dots |= 1 << bit;
                         }
                     }
@@ -123,16 +163,14 @@ impl Mask {
                 lines.push(line);
             }
         } else {
-            for y in (0..h).step_by(2) {
+            for y in (0..rows * 2).step_by(2) {
                 let line = (0..w)
-                    .map(
-                        |x| match (self.filled(x, y, w, h), self.filled(x, y + 1, w, h)) {
-                            (true, true) => '█',
-                            (true, false) => '▀',
-                            (false, true) => '▄',
-                            _ => ' ',
-                        },
-                    )
+                    .map(|x| match (filled(x, y), filled(x, y + 1)) {
+                        (true, true) => '█',
+                        (true, false) => '▀',
+                        (false, true) => '▄',
+                        _ => ' ',
+                    })
                     .collect();
                 lines.push(line);
             }
@@ -183,7 +221,8 @@ pub fn large_word(word: &str, width: usize, height: usize) -> Option<Vec<String>
                     smallest = 0;
                     break;
                 };
-                smallest = smallest.min(part.len());
+                let visible = part.iter().filter(|line| !line.trim().is_empty()).count();
+                smallest = smallest.min(visible);
                 if i != 0 {
                     lines.push(String::new());
                 }
@@ -225,6 +264,27 @@ fn wrap_points(word: &str) -> Vec<usize> {
 mod tests {
     use super::*;
     use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn words_share_a_baseline_without_stretching_short_letters() {
+        for rows in [7, 12] {
+            let bounds = |word| {
+                let lines = large_word(word, 100, rows).unwrap();
+                assert_eq!(lines.len(), rows);
+                let mut ink = lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, line)| !line.trim().is_empty())
+                    .map(|(y, _)| y);
+                (ink.next().unwrap(), ink.next_back().unwrap())
+            };
+            let (cap_top, cap_bottom) = bounds("H");
+            let (lower_top, lower_bottom) = bounds("x");
+            assert!(cap_top < lower_top);
+            assert_eq!(cap_bottom, lower_bottom);
+            assert!(bounds("p").1 > lower_bottom);
+        }
+    }
 
     #[test]
     fn wrap_keeps_english_words_and_combining_marks_together() {

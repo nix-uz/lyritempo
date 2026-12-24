@@ -183,6 +183,41 @@ fn fit(text: &str, width: usize) -> String {
     result
 }
 
+fn context_line(lyrics: &Lyrics, i: usize, width: usize) -> String {
+    let words = &lyrics.words;
+    if width <= 4 {
+        return fit(&words[i].text, width);
+    }
+    let focus = format!("‹ {} ›", fit(&words[i].text, width - 4));
+    let room = width.saturating_sub(focus.width()) / 2;
+    let mut left = String::new();
+    let mut right = String::new();
+    for word in words[..i].iter().rev().take(4) {
+        if left.width() + word.text.width() >= room {
+            break;
+        }
+        left.insert(0, ' ');
+        left.insert_str(0, &word.text);
+    }
+    for word in words[i + 1..].iter().take(4) {
+        if right.width() + word.text.width() >= room {
+            break;
+        }
+        right.push(' ');
+        right.push_str(&word.text);
+    }
+    // Equal cell widths keep the marked word centered even at song boundaries.
+    let side = left.width().max(right.width());
+    format!(
+        "{}{}{}{}{}",
+        " ".repeat(side - left.width()),
+        left,
+        focus,
+        right,
+        " ".repeat(side - right.width())
+    )
+}
+
 fn time(t: Duration) -> String {
     format!("{}:{:02}", t.as_secs() / 60, t.as_secs() % 60)
 }
@@ -253,51 +288,38 @@ fn layout(
     if let Some((word, _)) = active {
         let context = !display.hide_context && chrome && h >= 10;
         let max_h = h - 2 * reserved - if context { 2 } else { 0 };
-        let lines = cache.get(word, w, max_h, display.plain);
-        let top = reserved + (max_h - lines.len()) / 2;
+        // Anchor the context to the viewport. Wrapped phrases can use
+        // additional space above the normal word without moving that row.
+        let slot = if display.plain {
+            1
+        } else {
+            max_h.min(crate::lettering::MAX_ROWS)
+        };
+        let end = if context {
+            (max_h - slot) / 2 + slot
+        } else {
+            max_h
+        };
+        let lines = cache.get(word, w, end, display.plain);
+        let top = if lines.len() == 1 && !display.plain && slot >= 3 {
+            // A missing glyph may fall back to a single terminal character.
+            reserved + (max_h - slot) / 2 + crate::lettering::baseline(slot).div_ceil(2) - 1
+        } else {
+            reserved + ((max_h - lines.len()) / 2).min(end - lines.len())
+        };
+        let color = if s.playing {
+            colors.primary
+        } else {
+            colors.secondary
+        };
         for (i, line) in lines.iter().enumerate() {
-            put(
-                top + i,
-                line,
-                if s.playing {
-                    colors.primary
-                } else {
-                    colors.secondary
-                },
-            );
+            if !line.trim().is_empty() {
+                put(top + i, line, color);
+            }
         }
         if context && let Some(lyrics) = frame.lyrics {
             let i = lyrics.words.partition_point(|word| word.start <= lookup) - 1;
-            let mut left = i;
-            let mut right = i;
-            let mut width = word.width() + 4;
-            for n in 1..=4 {
-                if let Some(j) = i.checked_sub(n)
-                    && j + 1 == left
-                    && width + lyrics.words[j].text.width() < w
-                {
-                    width += lyrics.words[j].text.width() + 1;
-                    left = j;
-                }
-                if let Some(next) = lyrics.words.get(i + n)
-                    && right + 1 == i + n
-                    && width + next.text.width() < w
-                {
-                    width += next.text.width() + 1;
-                    right += 1;
-                }
-            }
-            let text = (left..=right)
-                .map(|j| {
-                    if j == i {
-                        format!("‹ {word} ›")
-                    } else {
-                        lyrics.words[j].text.clone()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            put(top + lines.len() + 1, &text, colors.text);
+            put(reserved + end + 1, &context_line(lyrics, i, w), colors.text);
         }
     } else if !display.minimal && !frame.message.is_empty() {
         put(h / 2, frame.message, colors.muted);
@@ -349,9 +371,8 @@ fn word_lines(word: &str, width: usize, height: usize, plain: bool) -> Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn hiding_context_keeps_the_word_and_player_controls() {
-        let session = Session {
+    fn test_session() -> Session {
+        Session {
             name: "Player".into(),
             id: "player".into(),
             playing: true,
@@ -362,7 +383,52 @@ mod tests {
                 title: "Song".into(),
                 ..Default::default()
             },
-        };
+        }
+    }
+
+    #[test]
+    fn context_stays_under_the_center_as_words_change() {
+        let session = test_session();
+        let lyrics = crate::lyrics::parse_lrc(
+            "[00:00]I
+[00:01]東京
+[00:02]extraordinary
+[00:03]café
+[00:04]♫",
+        )
+        .unwrap();
+        let mut cache = WordCache::default();
+        for (w, h) in [(80, 24), (37, 17), (12, 10)] {
+            let mut context_y = None;
+            for word in &lyrics.words {
+                let frame = Frame {
+                    session: Some(&session),
+                    position: word.start,
+                    lyrics: Some(&lyrics),
+                    message: "",
+                };
+                let rows = layout(
+                    &frame,
+                    &Display::default(),
+                    (w, h),
+                    &mut cache,
+                    Palette::default(),
+                );
+                let row = rows.iter().find(|r| r.text.contains('‹')).unwrap();
+                assert_eq!(*context_y.get_or_insert(row.y), row.y);
+                let (before, rest) = row.text.split_once("‹ ").unwrap();
+                let (current, after) = rest.split_once(" ›").unwrap();
+                assert_eq!(before.width(), after.width());
+                assert_eq!(current, fit(&word.text, w - 4));
+                assert!(rows.iter().all(|r| r.text.width() <= w && r.y < h));
+                assert!(rows.iter().any(|r| r.y >= 3 && r.y < row.y));
+            }
+        }
+    }
+
+    #[test]
+    fn hiding_context_keeps_the_word_and_player_controls() {
+        let session = test_session();
         let lyrics = crate::lyrics::parse_lrc("[00:00]Hello world").unwrap();
         let frame = Frame {
             session: Some(&session),
@@ -378,7 +444,11 @@ mod tests {
             ..Default::default()
         };
         let visible = draw(&display);
-        assert!(visible.iter().any(|row| row.text == "‹ Hello › world"));
+        assert!(
+            visible
+                .iter()
+                .any(|row| row.text.trim() == "‹ Hello › world")
+        );
         display.hide_context = true;
         let hidden = draw(&display);
         assert!(!hidden.iter().any(|row| row.text.contains("world")));

@@ -1,7 +1,7 @@
 #include <pango/pangocairo.h>
 
 // Draw one shaped run into a zeroed, top-down 8-bit coverage mask.
-int lyri_raster(const char *text, unsigned char *pixels, int width, int height) {
+int lyri_raster(const char *text, unsigned char *pixels, int width, int height, int *baseline) {
     cairo_surface_t *image = cairo_image_surface_create_for_data(
         pixels, CAIRO_FORMAT_A8, width, height, width);
     cairo_t *context = cairo_create(image);
@@ -14,6 +14,7 @@ int lyri_raster(const char *text, unsigned char *pixels, int width, int height) 
     int ok = !pango_layout_get_unknown_glyphs_count(layout)
           && ink.width < width && ink.height < height;
     if (ok) {
+        *baseline = 1 - ink.y + PANGO_PIXELS(pango_layout_get_baseline(layout));
         cairo_move_to(context, 1 - ink.x, 1 - ink.y);
         pango_cairo_show_layout(context, layout);
         cairo_surface_flush(image);

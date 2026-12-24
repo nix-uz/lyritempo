@@ -2,7 +2,7 @@
 #include <windows.h>
 #include <usp10.h>
 
-int lyri_raster(const char *text, unsigned char *pixels, int width, int height) {
+int lyri_raster(const char *text, unsigned char *pixels, int width, int height, int *baseline) {
     // Input is limited to 1024 UTF-8 bytes by the Rust caller.
     WCHAR word[1025];
     int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, word, 1025) - 1;
@@ -33,8 +33,10 @@ int lyri_raster(const char *text, unsigned char *pixels, int width, int height) 
             SSA_GLYPHS | SSA_FALLBACK | SSA_LINK, 0, NULL, NULL, NULL, NULL, NULL, &run);
         if (SUCCEEDED(hr)) {
             const SIZE *size = ScriptString_pSize(run);
-            if (size && size->cx + 64 <= width && size->cy + 32 <= height
+            TEXTMETRICW metrics;
+            if (size && GetTextMetricsW(dc, &metrics) && size->cx + 64 <= width && size->cy + 32 <= height
                 && SUCCEEDED(ScriptStringOut(run, 32, 16, 0, NULL, 0, 0, FALSE))) {
+                *baseline = 16 + metrics.tmAscent;
                 GdiFlush();
                 for (int i = 0; i < width * height; ++i)
                     pixels[i] = ((unsigned char *)bits)[4 * i + 1];
