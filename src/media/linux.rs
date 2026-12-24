@@ -42,7 +42,10 @@ impl Backend {
                 };
                 let track = from_metadata(&player.get_metadata().ok()?)?;
                 let rate = player.get_playback_rate().unwrap_or(1.);
+                let sent = Instant::now();
                 let position = player.get_position().ok().filter(|d| d.as_secs() < 86400);
+                // The position was sampled during the D-Bus round trip.
+                let sampled_at = sent + sent.elapsed() / 2;
                 Some(Session {
                     id: player.bus_name_trimmed().to_owned(),
                     name: clean(player.identity()),
@@ -50,7 +53,7 @@ impl Backend {
                     playing,
                     rate,
                     position,
-                    sampled_at: Instant::now(),
+                    sampled_at,
                 })
             })
             .collect())

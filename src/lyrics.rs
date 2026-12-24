@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-#[derive(Default, Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Track {
     pub title: String,
     pub artist: String,
@@ -38,9 +38,24 @@ impl LyricsSource {
 pub struct Lyrics {
     pub words: Vec<Word>,
     pub source: LyricsSource,
+    line_starts: Vec<Duration>,
 }
 
 impl Lyrics {
+    /// Align the closest sung line with the instant the user tapped.
+    /// Ignore distant cues so a tap in an instrumental break cannot shift the song.
+    pub fn align_line(&self, position: Duration, offset: i64) -> Option<i64> {
+        let lookup = crate::clock::lookup(position, offset);
+        let start = self.line_starts.iter().min_by_key(|t| t.abs_diff(lookup))?;
+        if start.abs_diff(lookup) > Duration::from_millis(2500) {
+            return None;
+        }
+        let correction = start.as_millis() as i128 - position.as_millis() as i128;
+        (-10000..=10000)
+            .contains(&correction)
+            .then_some(correction as i64)
+    }
+
     pub fn word_at_with_timing(&self, position: Duration) -> Option<(&str, Duration)> {
         if self.words.is_empty() {
             return None;
@@ -74,6 +89,7 @@ impl Lyrics {
 struct LrcLibResponse {
     track_name: Option<String>,
     artist_name: Option<String>,
+    album_name: Option<String>,
     duration: Option<f64>,
     synced_lyrics: Option<String>,
     #[serde(alias = "lyricsfile")]
@@ -82,10 +98,27 @@ struct LrcLibResponse {
 
 impl LrcLibResponse {
     fn timed(&self) -> Option<Lyrics> {
-        self.lyrics_file
-            .as_deref()
-            .and_then(parse_lyricsfile_yaml)
-            .or_else(|| self.synced_lyrics.as_deref().and_then(parse_lrc))
+        let yaml = self.lyrics_file.as_deref().and_then(parse_lyricsfile_yaml);
+        if yaml
+            .as_ref()
+            .is_some_and(|l| l.source == LyricsSource::LyricsFileWord)
+        {
+            return yaml;
+        }
+        // Embedded word cues beat estimates from a line-only YAML file.
+        let Some(lrc) = self.synced_lyrics.as_deref() else {
+            return yaml;
+        };
+        if yaml.is_some()
+            && !lrc.split('<').skip(1).any(|s| {
+                s.split_once('>')
+                    .and_then(|(tag, _)| parse_timestamp(tag))
+                    .is_some()
+            })
+        {
+            return yaml;
+        }
+        parse_lrc(lrc).or(yaml)
     }
 }
 
@@ -130,7 +163,9 @@ pub fn fetch(track: &Track) -> Result<Option<Lyrics>, Box<dyn std::error::Error>
         match exact {
             Ok(mut response) => {
                 let data: LrcLibResponse = response.body_mut().read_json()?;
-                if let Some(lyrics) = data.timed() {
+                if duration_error(track, &data).is_none_or(|delta| delta <= MAX_DURATION_ERROR)
+                    && let Some(lyrics) = data.timed()
+                {
                     return Ok(Some(lyrics));
                 }
             }
@@ -146,6 +181,13 @@ pub fn fetch(track: &Track) -> Result<Option<Lyrics>, Box<dyn std::error::Error>
     Ok(best_match(track, results))
 }
 
+const MAX_DURATION_ERROR: f64 = 2.0;
+
+fn duration_error(track: &Track, result: &LrcLibResponse) -> Option<f64> {
+    let duration = result.duration.filter(|d| d.is_finite() && *d > 0.)?;
+    Some((track.duration?.as_secs_f64() - duration).abs())
+}
+
 fn best_match(track: &Track, mut results: Vec<LrcLibResponse>) -> Option<Lyrics> {
     let normalize = |s: &str| {
         s.to_lowercase()
@@ -155,16 +197,21 @@ fn best_match(track: &Track, mut results: Vec<LrcLibResponse>) -> Option<Lyrics>
     };
     let title = normalize(&track.title);
     let artist = normalize(&track.artist);
-    let distance = |r: &LrcLibResponse| match (track.duration, r.duration) {
-        (Some(a), Some(b)) => (a.as_secs_f64() - b).abs(),
-        _ => 0.,
-    };
+    let album = track.album.as_deref().map(&normalize);
     results.retain(|r| {
         r.track_name.as_deref().map(&normalize).as_ref() == Some(&title)
             && r.artist_name.as_deref().map(&normalize).as_ref() == Some(&artist)
-            && distance(r) <= 8.
+            && duration_error(track, r).is_none_or(|delta| delta <= MAX_DURATION_ERROR)
     });
-    results.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+    // Missing duration is not an exact match. Within rounding error, prefer
+    // the same album over a different release of a similarly named recording.
+    results.sort_by_cached_key(|r| {
+        let delta = duration_error(track, r)
+            .map(|d| (d * 1000.).round() as u64)
+            .unwrap_or(u64::MAX);
+        let same_album = album.is_some() && r.album_name.as_deref().map(&normalize) == album;
+        (delta > 1000, delta == u64::MAX, !same_album, delta)
+    });
     results.iter().find_map(LrcLibResponse::timed)
 }
 
@@ -172,6 +219,7 @@ fn parse_lyricsfile_yaml(text: &str) -> Option<Lyrics> {
     let file: LyricsFile = serde_yaml::from_str(text).ok()?;
     let mut words = Vec::new();
     let mut lines = Vec::new();
+    let mut line_starts = Vec::new();
     for line in file.lines {
         let before = words.len();
         let end = line.end_ms.map(Duration::from_millis);
@@ -194,6 +242,9 @@ fn parse_lyricsfile_yaml(text: &str) -> Option<Lyrics> {
             });
         }
         if words.len() > before {
+            if let Some(first) = words[before..].iter().find(|w| !note_cue(&w.text)) {
+                line_starts.push(first.start);
+            }
             let last = words.last_mut().unwrap();
             if last.end.is_none() {
                 last.end = end.filter(|e| *e > last.start);
@@ -205,6 +256,9 @@ fn parse_lyricsfile_yaml(text: &str) -> Option<Lyrics> {
                 text: String::new(),
             });
         } else if let (Some(text), Some(start)) = (line.text, line.start_ms) {
+            if !text.trim().is_empty() && !note_cue(&text) {
+                line_starts.push(Duration::from_millis(start));
+            }
             lines.push(TimedLine {
                 start: Duration::from_millis(start),
                 end,
@@ -228,7 +282,11 @@ fn parse_lyricsfile_yaml(text: &str) -> Option<Lyrics> {
             });
         }
     }
-    (!words.is_empty()).then_some(Lyrics { words, source })
+    (!words.is_empty()).then_some(Lyrics {
+        words,
+        source,
+        line_starts,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -243,6 +301,7 @@ struct TimedLine {
 pub fn parse_lrc(text: &str) -> Option<Lyrics> {
     let mut lines = Vec::new();
     let mut offset = 0;
+    let mut line_starts = Vec::new();
     for raw in text.trim_start_matches('\u{feff}').lines() {
         let mut rest = raw.trim();
         if let Some(value) = rest
@@ -260,6 +319,7 @@ pub fn parse_lrc(text: &str) -> Option<Lyrics> {
             stamps.push(time);
             rest = tail;
         }
+        let first_segment = lines.len();
         let mut segment = String::new();
         while let Some((prefix, tail)) = rest.split_once('<') {
             let Some((tag, after)) = tail.split_once('>') else {
@@ -284,6 +344,7 @@ pub fn parse_lrc(text: &str) -> Option<Lyrics> {
             rest = after;
         }
         segment.push_str(rest);
+        let enhanced = lines.len() > first_segment;
         for start in stamps {
             lines.push(TimedLine {
                 start,
@@ -291,6 +352,19 @@ pub fn parse_lrc(text: &str) -> Option<Lyrics> {
                 text: segment.trim().into(),
             });
         }
+        // Repeated [timestamps] mark separate lines, but inline <timestamps>
+        // within one line are word cues and must not attract a sync tap.
+        for line in &lines[first_segment..] {
+            if !line.text.is_empty() && !note_cue(&line.text) {
+                line_starts.push(line.start);
+                if enhanced {
+                    break;
+                }
+            }
+        }
+    }
+    for start in &mut line_starts {
+        *start = crate::clock::lookup(*start, offset.saturating_neg());
     }
     lines.sort_by_key(|line| line.start);
     lines.dedup_by(|a, b| a.start == b.start && a.text == b.text);
@@ -304,10 +378,38 @@ pub fn parse_lrc(text: &str) -> Option<Lyrics> {
     (!words.is_empty()).then_some(Lyrics {
         words,
         source: LyricsSource::SyncedLrc,
+        line_starts,
     })
 }
 
+// Estimate a song-specific word pace from multi-word lines. The median
+// resists long breaks between verses. Never move a supplied timestamp.
+fn typical_pace(lines: &[TimedLine]) -> Option<f64> {
+    let mut samples = Vec::new();
+    for pair in lines.windows(2) {
+        let line = &pair[0];
+        if line.end.is_some()
+            || line.text.split_whitespace().nth(1).is_none()
+            || note_cue(&line.text)
+        {
+            continue;
+        }
+        let span = pair[1].start.saturating_sub(line.start);
+        let weight = line.text.split_whitespace().map(word_weight).sum::<f64>();
+        let pace = span.as_secs_f64() / weight;
+        if (0.07..=1.5).contains(&pace) {
+            samples.push(pace);
+        }
+    }
+    if samples.len() < 3 {
+        return None;
+    }
+    let middle = samples.len() / 2;
+    Some(*samples.select_nth_unstable_by(middle, f64::total_cmp).1)
+}
+
 fn estimate_adaptive_timing(lines: &[TimedLine]) -> Vec<Word> {
+    let pace = typical_pace(lines);
     let mut words = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         let text = crate::media::clean(&line.text);
@@ -330,10 +432,25 @@ fn estimate_adaptive_timing(lines: &[TimedLine]) -> Vec<Word> {
             continue;
         }
         let tokens = split_words(&text);
-        let limit = Duration::from_millis(2500 * tokens.len() as u64);
-        let duration = explicit
-            .map(|e| e - line.start)
-            .or_else(|| next.map(|e| (e - line.start).min(limit)));
+        let expected = pace
+            .filter(|_| tokens.len() > 1)
+            .map(|p| Duration::from_secs_f64(p * tokens.iter().map(|w| w.weight).sum::<f64>()));
+        let duration = if let Some(end) = explicit {
+            Some(end - line.start)
+        } else if let Some(next) = next {
+            let span = next - line.start;
+            let limit = Duration::from_millis(2500 * tokens.len() as u64);
+            // Keep ordinary slow phrases intact. Only trim a clear outlier
+            // with enough extra time for a rest or instrumental break.
+            match expected {
+                Some(normal) if span > normal * 2 && span > normal + Duration::from_secs(2) => {
+                    Some(normal + Duration::from_millis(300))
+                }
+                _ => Some(span.min(limit)),
+            }
+        } else {
+            expected
+        };
         let allocations = allocate_word_timing(&tokens, duration);
         let mut start = line.start;
         for (i, (word, step)) in tokens.iter().zip(allocations).enumerate() {
@@ -754,6 +871,7 @@ lines:
                 word("three", 3000, Some(4000)),
             ],
             source: LyricsSource::LyricsFileWord,
+            line_starts: vec![],
         };
 
         assert_eq!(lyrics.word_at_with_timing(Duration::from_millis(500)), None);
@@ -785,6 +903,7 @@ lines:
         let lyrics = Lyrics {
             words: vec![word("one", 1000, Some(1500)), word("two", 2000, Some(2500))],
             source: LyricsSource::LyricsFileWord,
+            line_starts: vec![],
         };
 
         assert_eq!(
@@ -816,6 +935,7 @@ lines:
         let lyrics = Lyrics {
             words: vec![word("one", 1000, Some(2000)), word("two", 2200, Some(3000))],
             source: LyricsSource::LyricsFileWord,
+            line_starts: vec![],
         };
 
         assert_eq!(
@@ -875,5 +995,70 @@ lines:
         ]"#).unwrap();
         assert_eq!(best_match(&track, results).unwrap().words[0].text, "match");
         assert!(parse_timestamp("1e100").is_none());
+    }
+
+    #[test]
+    fn matches_the_recording_before_an_unknown_or_different_version() {
+        // Synthetic lyric cues for a 1:50 track, not a live provider response.
+        let track = Track {
+            title: "Signal".into(),
+            artist: "Band".into(),
+            album: Some("studio".into()),
+            duration: Some(Duration::from_millis(110_300)),
+        };
+        let candidates = serde_json::from_str(r#"[
+          {"trackName":"signal","artistName":"band","syncedLyrics":"[00:04]unknown"},
+          {"trackName":"signal","artistName":"band","duration":110.3,"albumName":"live","syncedLyrics":"[00:03]other"},
+          {"trackName":"signal","artistName":"band","duration":110,"albumName":"Studio","syncedLyrics":"[00:02]album"}
+        ]"#).unwrap();
+        let lyrics = best_match(&track, candidates).unwrap();
+        assert_eq!(lyrics.words[0].text, "album");
+        let wrong = serde_json::from_str(
+            r#"[
+          {"trackName":"signal","artistName":"band","duration":116,"syncedLyrics":"[00:07]different"}
+        ]"#,
+        )
+        .unwrap();
+        assert!(best_match(&track, wrong).is_none());
+    }
+
+    #[test]
+    fn enhanced_word_timing_beats_line_only_yaml() {
+        let data: LrcLibResponse = serde_json::from_str(
+            r#"{
+            "lyricsFile":"lines:\n  - text: one two\n    start_ms: 1000\n    end_ms: 3000",
+            "syncedLyrics":"[00:01]<00:01>one<00:01.3>two"
+        }"#,
+        )
+        .unwrap();
+        let lyrics = data.timed().unwrap();
+        assert_eq!(lyrics.words[1].start, Duration::from_millis(1300));
+    }
+
+    #[test]
+    fn line_sync_uses_sung_lines_and_ignores_words_and_instrumentals() {
+        let l = parse_lrc(
+            "[offset:+100]\n[00:05]<00:05>one<00:05.5>two\n[00:10]♪\n[00:15][00:22]again",
+        )
+        .unwrap();
+        assert_eq!(l.align_line(Duration::from_millis(4400), 0), Some(500));
+        assert_eq!(l.align_line(Duration::from_millis(5400), 0), Some(-500));
+        assert_eq!(l.align_line(Duration::from_secs(10), 0), None);
+        assert_eq!(l.align_line(Duration::from_millis(21500), 300), Some(400));
+        let yaml = parse_lyricsfile_yaml("lines:\n  - words:\n      - text: one\n        start_ms: 5000\n      - text: two\n        start_ms: 5400").unwrap();
+        assert_eq!(yaml.align_line(Duration::from_millis(5400), 0), Some(-400));
+    }
+
+    #[test]
+    fn instrumental_break_does_not_stretch_the_previous_words() {
+        let lyrics = parse_lrc("[00:00]one two three four\n[00:02]one two three four\n[00:04]one two three four\n[00:06]one two three four\n[00:18]one two three four").unwrap();
+        assert!(lyrics.words[15].start < Duration::from_secs(8));
+        assert!(
+            lyrics
+                .word_at_with_timing(Duration::from_secs(10))
+                .is_none()
+        );
+        assert_eq!(lyrics.words[16].start, Duration::from_secs(18));
+        assert!(lyrics.words[19].start > Duration::from_secs(19));
     }
 }

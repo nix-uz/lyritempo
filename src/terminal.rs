@@ -128,17 +128,26 @@ impl Drop for Screen {
     }
 }
 
-pub fn input(display: &mut Display) -> io::Result<bool> {
+pub enum Action {
+    Continue,
+    Align,
+    Quit,
+}
+
+pub fn input(display: &mut Display) -> io::Result<Action> {
     if event::poll(Duration::from_millis(30))?
         && let Event::Key(key) = event::read()?
         && key.kind != KeyEventKind::Release
     {
         match key.code {
-            KeyCode::Char('q' | 'Q') | KeyCode::Esc => return Ok(false),
+            KeyCode::Char('q' | 'Q') | KeyCode::Esc => return Ok(Action::Quit),
             KeyCode::Char('c' | 'C') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                return Ok(false);
+                return Ok(Action::Quit);
             }
             KeyCode::Char('c' | 'C') => display.hide_context = !display.hide_context,
+            KeyCode::Char('s' | 'S') if key.kind == KeyEventKind::Press => {
+                return Ok(Action::Align);
+            }
             KeyCode::Char('m' | 'M') => display.minimal = !display.minimal,
             KeyCode::Char('t' | 'T') => display.plain = !display.plain,
             KeyCode::Left | KeyCode::Char('-') => {
@@ -151,7 +160,7 @@ pub fn input(display: &mut Display) -> io::Result<bool> {
             _ => {}
         }
     }
-    Ok(true)
+    Ok(Action::Continue)
 }
 
 fn fit(text: &str, width: usize) -> String {
@@ -232,7 +241,7 @@ fn layout(
         put(
             h - 1,
             &format!(
-                "{}{} ms  ·  ←/→ sync  ·  t text  ·  c context  ·  m minimal  ·  q quit",
+                "{}{} ms  ·  ←/→ adjust  ·  s sync  ·  t text  ·  c context  ·  m minimal  ·  q quit",
                 if display.offset > 0 { "+" } else { "" },
                 display.offset
             ),

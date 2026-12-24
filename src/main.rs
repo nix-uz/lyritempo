@@ -8,11 +8,11 @@ mod theme;
 use clock::PlaybackClock;
 use lyrics::{Lyrics, Track};
 use media::{Backend, Session};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
-use terminal::{Display, Frame, Screen};
+use terminal::{Action, Display, Frame, Screen};
 
 const HELP: &str = "LyriTempo — synchronized terminal lyrics
 
@@ -31,7 +31,8 @@ Usage: lyritempo [OPTIONS]
   -h, --help       Show this help
   -V, --version    Show version
 
-Keys: ←/→ adjust by 50 ms, 0 reset, t text, c context, m minimal, q quit";
+Keys: s align to a sung line, ←/→ adjust by 50 ms, 0 reset
+      t text, c context, m minimal, q quit";
 
 #[derive(Default)]
 struct Options {
@@ -137,6 +138,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut lyrics: Option<Lyrics> = None;
     let mut message = "Looking for a media player…".to_owned();
     let mut last_word = None;
+    let mut default_offset = opts.display.offset;
+    let mut offsets = HashMap::<Track, i64>::new();
     loop {
         for update in rx.try_iter() {
             match update {
@@ -164,6 +167,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         *old = s;
                     } else {
                         last_word = None;
+                        opts.display.offset =
+                            offsets.get(&s.track).copied().unwrap_or(default_offset);
                         lyrics = None;
                         message = "Looking up lyrics…".into();
                         if !opts.demo {
@@ -225,8 +230,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             },
             &opts.display,
         )?;
-        if !terminal::input(&mut opts.display)? {
-            break;
+        let previous_offset = opts.display.offset;
+        match terminal::input(&mut opts.display)? {
+            Action::Quit => break,
+            Action::Continue => {}
+            Action::Align => {
+                // Use the clock at keypress, not the previous render frame.
+                if let Some((_, clock)) = &current
+                    && let Some(data) = &lyrics
+                    && let Some(offset) =
+                        data.align_line(clock.position(Instant::now()), previous_offset)
+                {
+                    opts.display.offset = offset;
+                }
+            }
+        }
+        if opts.display.offset != previous_offset {
+            if let Some(s) = session {
+                offsets.insert(s.track.clone(), opts.display.offset);
+            } else {
+                default_offset = opts.display.offset;
+            }
         }
     }
     Ok(())
@@ -263,8 +287,8 @@ fn monitor(filter: String, tx: Sender<Update>) {
         };
         let interval = match &update {
             Update::Idle(_) => 1000,
-            Update::Playback(s) if !s.playing => 350,
-            _ => 150,
+            Update::Playback(s) if !s.playing => 180,
+            _ => 100,
         };
         if tx.send(update).is_err() {
             break;

@@ -43,6 +43,7 @@ Run `lyritempo --no-context` to hide the small lyric line below the current word
 
 | Key | Action |
 | --- | --- |
+| `s` | Align the nearest sung line with what you hear |
 | ← or `-` | Show lyrics 50 ms later |
 | → or `+` | Show lyrics 50 ms earlier |
 | `0` | Use the timestamps without an offset |
@@ -51,7 +52,13 @@ Run `lyritempo --no-context` to hide the small lyric line below the current word
 | `m` | Toggle the word-only view |
 | `q`, Esc or Ctrl+C | Quit |
 
-LyriTempo starts at 0 ms and follows the supplied timestamps. Choose a starting offset between −10,000 and +10,000 ms with `--offset`. Changes made with the keyboard last for the current session. Use `lyritempo --minimal --plain` for a single word in regular text at the supplied timestamp.
+LyriTempo starts at 0 ms and follows the supplied timestamps. Choose a starting offset between −10,000 and +10,000 ms with `--offset`. Timing adjustments made during playback apply to that song for the current session. Other songs keep the starting offset. Use `lyritempo --minimal --plain` for a single word in regular text at the supplied timestamp.
+
+### If a song is out of sync
+
+Press `s` as you hear the first word of a distinct line, ideally just after a pause. LyriTempo aligns the closest sung line within 2.5 seconds. It ignores empty lines, musical notes and individual word markers when choosing the line. If there is no nearby line, the offset stays unchanged.
+
+If lyrics still appear late, press → to bring them forward. If they appear early, press ← to delay them. Press `0` to clear the correction for this song.
 
 ### Matugen colors
 
@@ -79,7 +86,7 @@ For missing characters, install a system font for that script and restart LyriTe
 
 LyriTempo sends the song title and artist to LRCLIB, plus album and duration when both are available. It keeps the last 12 successful lookups in memory. No account or microphone access is needed. The demo and player listing make no lyric requests.
 
-Word timestamps are used when available. For line-only lyrics, word timing is estimated from word lengths and punctuation. Exact results depend on the recording and the quality of the player timestamps. Untimed lyrics are skipped. A line containing only musical notes such as ♪ or ♫ stays visible until its end timestamp or the next timed line. Gaps without a cue stay blank.
+Word timestamps are used when available. For line-only lyrics, LyriTempo estimates word timing from word lengths, punctuation and the typical pace of the song. Long breaks between lines can otherwise stretch a short phrase across a silence. When both durations are known, recordings more than two seconds apart are excluded from lyric matching. Exact results depend on the recording and the quality of the player timestamps. Untimed lyrics are skipped. A line containing only musical notes such as ♪ or ♫ stays visible until its end timestamp or the next timed line. Gaps without a cue stay blank.
 
 For diagnostics, run `lyritempo --debug --debug-clock 2> lyritempo.log`. The log can contain song lyrics and player information.
 
